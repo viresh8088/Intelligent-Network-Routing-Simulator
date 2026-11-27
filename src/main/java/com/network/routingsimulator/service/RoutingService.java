@@ -239,6 +239,15 @@ public class RoutingService {
         return request.isUseTraffic() ? edge.effectiveCost() : edge.getWeight();
     }
 
+    private boolean hasNegativeEdgeCost(
+            Map<String, List<Edge>> graph,
+            GraphRequest request) {
+
+        return graph.values().stream()
+                .flatMap(List::stream)
+                .anyMatch(edge -> costOf(edge, request) < 0);
+    }
+
     private Map<String, List<Edge>> buildAdjacency(GraphRequest request) {
 
         Map<String, List<Edge>> graph = new HashMap<>();
@@ -376,6 +385,13 @@ public class RoutingService {
 
         if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
             result.setMessage("Source or destination node is unavailable.");
+            return result;
+        }
+
+        if (hasNegativeEdgeCost(graph, request)) {
+            result.setMessage(
+                    "Dijkstra cannot process negative edge costs. Use Bellman-Ford instead."
+            );
             return result;
         }
 
@@ -621,12 +637,19 @@ public class RoutingService {
             return result;
         }
 
+        if (hasNegativeEdgeCost(graph, request)) {
+            result.setMessage(
+                    "A* requires non-negative edge costs. Use Bellman-Ford for negative weights."
+            );
+            return result;
+        }
+
         // Heuristic: minEdgeWeight * hopDistanceToDestination (admissible)
         int minEdge = graph.values().stream()
                 .flatMap(List::stream)
-                .mapToInt(e -> Math.max(costOf(e, request), 1))
+                .mapToInt(e -> costOf(e, request))
                 .min()
-                .orElse(1);
+                .orElse(0);
 
         Map<String, Integer> hopHeuristic = hopDistanceTo(request, graph, request.getDestination());
 
