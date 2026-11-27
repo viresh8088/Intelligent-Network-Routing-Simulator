@@ -19,6 +19,9 @@ public class RoutingService {
     private static final String EDGE_COST_RANGE_MESSAGE =
             "Edge cost is outside the supported integer range.";
 
+    private static final String ROUTE_COST_RANGE_MESSAGE =
+            "Route cost is outside the supported integer range.";
+
     /* =====================================================
        PUBLIC API
     ===================================================== */
@@ -42,6 +45,9 @@ public class RoutingService {
         } catch (EdgeCostRangeException ex) {
             result = baseResult(request, algorithm);
             result.setMessage(EDGE_COST_RANGE_MESSAGE);
+        } catch (DistanceRangeException ex) {
+            result = baseResult(request, algorithm);
+            result.setMessage(ROUTE_COST_RANGE_MESSAGE);
         }
         long elapsed = System.nanoTime() - start;
 
@@ -276,6 +282,42 @@ public class RoutingService {
         }
     }
 
+    private static final class DistanceRangeException extends RuntimeException {
+        private DistanceRangeException() {
+            super(ROUTE_COST_RANGE_MESSAGE);
+        }
+    }
+
+    private record DistanceEntry(String node, long distance) {
+    }
+
+    private static long addDistance(long current, long edgeCost) {
+        try {
+            return Math.addExact(current, edgeCost);
+        } catch (ArithmeticException ex) {
+            throw new DistanceRangeException();
+        }
+    }
+
+    /**
+     * Converts a long distance to the existing int-based animation format.
+     * Finite values outside the int range are clamped for display only.
+     * Under the current API, a finite -1 and the unreachable -1 marker are
+     * indistinguishable.
+     */
+    private static int toAnimationDistance(long distance) {
+        if (distance == Long.MAX_VALUE) {
+            return -1;
+        }
+        if (distance > Integer.MAX_VALUE) {
+            return Integer.MAX_VALUE;
+        }
+        if (distance < Integer.MIN_VALUE) {
+            return Integer.MIN_VALUE;
+        }
+        return (int) distance;
+    }
+
     private boolean hasNegativeEdgeCost(
             Map<String, List<Edge>> graph,
             GraphRequest request) {
@@ -376,6 +418,88 @@ public class RoutingService {
         return result;
     }
 
+    private RouteResult finishLong(RouteResult result,
+                                   Map<String, String> previous,
+                                   Map<String, Long> distance,
+                                   Set<String> nodes) {
+
+        String source = result.getSource();
+        String destination = result.getDestination();
+
+        if (source != null && source.equals(destination)) {
+            result.setFound(true);
+            result.setPath(List.of(source));
+            result.setCost(0);
+            result.setHops(0);
+            result.setMessage("Route found using " + prettyName(result.getAlgorithm()) + ".");
+            return result;
+        }
+
+        Long destinationCost = distance.get(destination);
+        if (destination == null || destinationCost == null || destinationCost == Long.MAX_VALUE) {
+            result.setFound(false);
+            result.setMessage("No route available between " + source
+                    + " and " + destination + ".");
+            return result;
+        }
+
+        if (destinationCost < Integer.MIN_VALUE || destinationCost > Integer.MAX_VALUE) {
+            result.setFound(false);
+            result.setPath(List.of());
+            result.setMessage(ROUTE_COST_RANGE_MESSAGE);
+            return result;
+        }
+
+        List<String> path = reconstructPathSafely(source, destination, previous, nodes);
+        if (path == null) {
+            result.setFound(false);
+            result.setPath(List.of());
+            result.setMessage("No route available.");
+            return result;
+        }
+
+        result.setFound(true);
+        result.setPath(path);
+        result.setCost(destinationCost.intValue());
+        result.setHops(Math.max(path.size() - 1, 0));
+        result.setMessage("Route found using " + prettyName(result.getAlgorithm()) + ".");
+        return result;
+    }
+
+    private static List<String> reconstructPathSafely(
+            String source,
+            String destination,
+            Map<String, String> previous,
+            Set<String> nodes) {
+
+        if (source == null || destination == null
+                || !nodes.contains(source) || !nodes.contains(destination)) {
+            return null;
+        }
+
+        if (source.equals(destination)) {
+            return List.of(source);
+        }
+
+        List<String> path = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        String current = destination;
+
+        while (current != null) {
+            if (!nodes.contains(current) || !seen.add(current) || path.size() >= nodes.size()) {
+                return null;
+            }
+            path.add(current);
+            current = previous.get(current);
+        }
+
+        Collections.reverse(path);
+        if (path.isEmpty() || !path.get(0).equals(source)) {
+            return null;
+        }
+        return path;
+    }
+
     public static String prettyName(String algorithm) {
         return switch (algorithm) {
             case "BFS" -> "Breadth-First Search";
@@ -409,6 +533,29 @@ public class RoutingService {
         return step;
     }
 
+    private RouteResult.AnimationStep stepLong(int number,
+                                               String currentNode,
+                                               Set<String> visited,
+                                               Collection<String> frontier,
+                                               List<String> relaxed,
+                                               Map<String, Long> distance,
+                                               String message) {
+
+        RouteResult.AnimationStep step = new RouteResult.AnimationStep();
+        step.setStepNumber(number);
+        step.setCurrentNode(currentNode);
+        step.setVisited(new ArrayList<>(visited));
+        step.setFrontier(new ArrayList<>(frontier));
+        step.setRelaxedEdges(relaxed);
+
+        Map<String, Integer> snapshot = new LinkedHashMap<>();
+        distance.forEach((k, v) -> snapshot.put(k, toAnimationDistance(v)));
+        step.setDistances(snapshot);
+
+        step.setMessage(message);
+        return step;
+    }
+
     /* =====================================================
        DIJKSTRA (with animation trace)
     ===================================================== */
@@ -434,24 +581,25 @@ public class RoutingService {
             return result;
         }
 
-        Map<String, Integer> distance = new LinkedHashMap<>();
+        Map<String, Long> distance = new LinkedHashMap<>();
         Map<String, String> previous = new HashMap<>();
         Set<String> visited = new LinkedHashSet<>();
 
-        nodes.forEach(node -> distance.put(node, Integer.MAX_VALUE));
-        distance.put(request.getSource(), 0);
+        nodes.forEach(node -> distance.put(node, Long.MAX_VALUE));
+        distance.put(request.getSource(), 0L);
 
-        PriorityQueue<String> pq =
-                new PriorityQueue<>(Comparator.comparingInt(distance::get));
-        pq.add(request.getSource());
+        PriorityQueue<DistanceEntry> pq = new PriorityQueue<>(
+                Comparator.comparingLong(DistanceEntry::distance));
+        pq.add(new DistanceEntry(request.getSource(), 0L));
 
         int stepNumber = 1;
 
         while (!pq.isEmpty()) {
 
-            String current = pq.poll();
+            DistanceEntry entry = pq.poll();
+            String current = entry.node();
 
-            if (visited.contains(current)) {
+            if (visited.contains(current) || entry.distance() != distance.get(current)) {
                 continue;
             }
 
@@ -462,21 +610,21 @@ public class RoutingService {
 
             for (Edge edge : graph.getOrDefault(current, List.of())) {
 
-                int candidate = distance.get(current) + costOf(edge, request);
+                long candidate = addDistance(distance.get(current), costOf(edge, request));
 
                 if (candidate < distance.get(edge.getDestination())) {
                     distance.put(edge.getDestination(), candidate);
                     previous.put(edge.getDestination(), current);
                     relaxed.add(current + "->" + edge.getDestination());
+                    pq.add(new DistanceEntry(edge.getDestination(), candidate));
                 }
 
                 if (!visited.contains(edge.getDestination())) {
                     frontier.add(edge.getDestination());
-                    pq.add(edge.getDestination());
                 }
             }
 
-            result.getAnimation().add(step(
+            result.getAnimation().add(stepLong(
                     stepNumber++,
                     current,
                     visited,
@@ -487,7 +635,7 @@ public class RoutingService {
             ));
         }
 
-        RouteResult finished = finish(result, previous, distance, nodes);
+        RouteResult finished = finishLong(result, previous, distance, nodes);
         finished.setVisitedNodes(visited.size());
         return finished;
     }
@@ -610,11 +758,11 @@ public class RoutingService {
 
         validateActiveEdgeCostRange(graph, request);
 
-        Map<String, Integer> distance = new LinkedHashMap<>();
+        Map<String, Long> distance = new LinkedHashMap<>();
         Map<String, String> previous = new HashMap<>();
 
-        nodes.forEach(node -> distance.put(node, Integer.MAX_VALUE));
-        distance.put(request.getSource(), 0);
+        nodes.forEach(node -> distance.put(node, Long.MAX_VALUE));
+        distance.put(request.getSource(), 0L);
 
         List<Edge> allEdges = graph.values().stream().flatMap(List::stream).toList();
 
@@ -628,13 +776,13 @@ public class RoutingService {
 
             for (Edge edge : allEdges) {
 
-                int fromCost = distance.get(edge.getSource());
+                long fromCost = distance.get(edge.getSource());
 
-                if (fromCost == Integer.MAX_VALUE) {
+                if (fromCost == Long.MAX_VALUE) {
                     continue;
                 }
 
-                int candidate = fromCost + costOf(edge, request);
+                long candidate = addDistance(fromCost, costOf(edge, request));
 
                 if (candidate < distance.get(edge.getDestination())) {
                     distance.put(edge.getDestination(), candidate);
@@ -644,7 +792,7 @@ public class RoutingService {
                 }
             }
 
-            result.getAnimation().add(step(
+            result.getAnimation().add(stepLong(
                     stepNumber++,
                     null,
                     emptyVisited,
@@ -660,20 +808,20 @@ public class RoutingService {
         }
 
         for (Edge edge : allEdges) {
-            int fromCost = distance.get(edge.getSource());
+            long fromCost = distance.get(edge.getSource());
 
-            if (fromCost == Integer.MAX_VALUE) {
+            if (fromCost == Long.MAX_VALUE) {
                 continue;
             }
 
-            if (fromCost + costOf(edge, request) < distance.get(edge.getDestination())) {
+            if (addDistance(fromCost, costOf(edge, request)) < distance.get(edge.getDestination())) {
                 result.setMessage(NEGATIVE_CYCLE_MESSAGE);
                 result.setFound(false);
                 return result;
             }
         }
 
-        RouteResult finished = finish(result, previous, distance, nodes);
+        RouteResult finished = finishLong(result, previous, distance, nodes);
         finished.setVisitedNodes(nodes.size());
         return finished;
     }

@@ -5,18 +5,27 @@ import com.network.routingsimulator.dto.RouteResult;
 import com.network.routingsimulator.model.Edge;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Method;
+import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RoutingServiceTests {
 
     private static final String EDGE_COST_RANGE_MESSAGE =
             "Edge cost is outside the supported integer range.";
+
+    private static final String ROUTE_COST_RANGE_MESSAGE =
+            "Route cost is outside the supported integer range.";
 
     private final RoutingService routingService = new RoutingService();
 
@@ -373,6 +382,330 @@ class RoutingServiceTests {
         GraphRequest request = request("DIJKSTRA", "S", "T", edge);
 
         assertAllAlgorithmsFindDirectRoute(request, false, 10);
+    }
+
+    @Test
+    void dijkstraAcceptsExactIntegerMaxValueRoute() {
+        GraphRequest request = request(
+                "DIJKSTRA",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE - 1),
+                new Edge("A", "T", 1)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "A", "T"), result.getPath());
+        assertEquals(Integer.MAX_VALUE, result.getCost());
+        assertEquals(2, result.getHops());
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(Integer.MAX_VALUE).equals(step.getDistances().get("T"))));
+    }
+
+    @Test
+    void bellmanFordAcceptsExactIntegerMinValueRoute() {
+        GraphRequest request = request(
+                "BELLMAN_FORD",
+                "S",
+                "T",
+                new Edge("S", "T", Integer.MIN_VALUE)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "T"), result.getPath());
+        assertEquals(Integer.MIN_VALUE, result.getCost());
+        assertEquals(1, result.getHops());
+    }
+
+    @Test
+    void dijkstraRejectsPositiveAccumulatedOverflow() {
+        GraphRequest request = request(
+                "DIJKSTRA",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", 1)
+        );
+
+        assertRouteRangeFailure("DIJKSTRA", routingService.route(request));
+    }
+
+    @Test
+    void bellmanFordRejectsPositiveOverflowWithoutFalseNegativeCycle() {
+        GraphRequest request = request(
+                "BELLMAN_FORD",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", 1)
+        );
+
+        assertRouteRangeFailure("BELLMAN_FORD", routingService.route(request));
+    }
+
+    @Test
+    void bellmanFordRejectsNegativeAccumulatedUnderflow() {
+        GraphRequest request = request(
+                "BELLMAN_FORD",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MIN_VALUE),
+                new Edge("A", "T", -1)
+        );
+
+        assertRouteRangeFailure("BELLMAN_FORD", routingService.route(request));
+    }
+
+    @Test
+    void bellmanFordAcceptsIntermediateAboveIntWithFinalInsideRange() {
+        GraphRequest request = request(
+                "BELLMAN_FORD",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", -1)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "A", "T"), result.getPath());
+        assertEquals(Integer.MAX_VALUE - 1, result.getCost());
+        assertEquals(2, result.getHops());
+    }
+
+    @Test
+    void dijkstraSkipsStalePriorityQueueEntries() {
+        GraphRequest request = request(
+                "DIJKSTRA",
+                "S",
+                "T",
+                new Edge("S", "A", 10),
+                new Edge("S", "B", 1),
+                new Edge("B", "A", 1),
+                new Edge("A", "T", 1)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "B", "A", "T"), result.getPath());
+        assertEquals(3, result.getCost());
+        assertEquals(3, result.getHops());
+    }
+
+    @Test
+    void dijkstraReturnsValidRouteAlongsideOversizedAlternative() {
+        GraphRequest request = request(
+                "DIJKSTRA",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", 1)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "T"), result.getPath());
+        assertEquals(5, result.getCost());
+        assertEquals(1, result.getHops());
+    }
+
+    @Test
+    void bellmanFordDetectsTrueNegativeCycleBeyondIntRange() {
+        GraphRequest request = request(
+                "BELLMAN_FORD",
+                "S",
+                "T",
+                new Edge("S", "A", 0),
+                new Edge("A", "B", Integer.MIN_VALUE),
+                new Edge("B", "A", Integer.MIN_VALUE),
+                new Edge("A", "T", 1)
+        );
+
+        assertNegativeCycle(routingService.route(request));
+    }
+
+    @Test
+    void dijkstraAnimationMapsSentinelAndClampsPositiveOverflow() {
+        GraphRequest request = request(
+                "DIJKSTRA",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "B", 1)
+        );
+        request.setNodes(List.of("S", "T", "A", "B", "X"));
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(5, result.getCost());
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(-1).equals(step.getDistances().get("X"))));
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(Integer.MAX_VALUE).equals(step.getDistances().get("A"))));
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(Integer.MAX_VALUE).equals(step.getDistances().get("B"))));
+    }
+
+    @Test
+    void bellmanFordAnimationClampsNegativeUnderflowAndKeepsFiniteMinusOne() {
+        GraphRequest request = request(
+                "BELLMAN_FORD",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                new Edge("S", "A", Integer.MIN_VALUE),
+                new Edge("A", "B", -1),
+                new Edge("S", "C", -1)
+        );
+        request.setNodes(List.of("S", "T", "A", "B", "C", "X"));
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(5, result.getCost());
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(Integer.MIN_VALUE).equals(step.getDistances().get("B"))));
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(-1).equals(step.getDistances().get("C"))));
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(-1).equals(step.getDistances().get("X"))));
+    }
+
+    @Test
+    void sourceEqualsDestinationReturnsZeroCostForLongAlgorithms() {
+        for (String algorithm : List.of("DIJKSTRA", "BELLMAN_FORD")) {
+            GraphRequest request = request(algorithm, "S", "S");
+
+            RouteResult result = routingService.route(request);
+
+            assertEquals(algorithm, result.getAlgorithm());
+            assertTrue(result.isFound(), algorithm);
+            assertEquals(List.of("S"), result.getPath(), algorithm);
+            assertEquals(0, result.getCost(), algorithm);
+            assertEquals(0, result.getHops(), algorithm);
+        }
+    }
+
+    @Test
+    void bellmanFordSourceEqualsDestinationStillDetectsNegativeCycle() {
+        GraphRequest request = request(
+                "BELLMAN_FORD",
+                "S",
+                "S",
+                new Edge("S", "S", -1)
+        );
+
+        assertNegativeCycle(routingService.route(request));
+    }
+
+    @Test
+    void reconstructPathSafelyHandlesValidAndInvalidChains() throws Exception {
+        Set<String> nodes = Set.of("S", "A", "T");
+
+        assertEquals(List.of("S", "A", "T"), reconstructPathSafely(
+                "S", "T", Map.of("T", "A", "A", "S"), nodes));
+        assertEquals(List.of("S"), reconstructPathSafely(
+                "S", "S", Map.of(), Set.of("S")));
+        assertNull(reconstructPathSafely(
+                "S", "T", Map.of("T", "A", "A", "T"), nodes));
+        assertNull(reconstructPathSafely(
+                "S", "T", Map.of("T", "C", "C", "B", "B", "A", "A", "S"), nodes));
+        assertNull(reconstructPathSafely(
+                "S", "T", Map.of("T", "A"), nodes));
+    }
+
+    @Test
+    void overflowAndNegativeCycleRequestsTerminateWithinTimeout() {
+        GraphRequest dijkstraOverflow = request(
+                "DIJKSTRA",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", 1)
+        );
+        GraphRequest bellmanFordOverflow = request(
+                "BELLMAN_FORD",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", 1)
+        );
+        GraphRequest negativeCycle = request(
+                "BELLMAN_FORD",
+                "S",
+                "T",
+                new Edge("S", "A", 0),
+                new Edge("A", "B", Integer.MIN_VALUE),
+                new Edge("B", "A", Integer.MIN_VALUE),
+                new Edge("A", "T", 1)
+        );
+
+        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
+            assertDoesNotThrow(() -> routingService.route(dijkstraOverflow));
+            assertDoesNotThrow(() -> routingService.route(bellmanFordOverflow));
+            assertDoesNotThrow(() -> routingService.route(negativeCycle));
+        });
+    }
+
+    @Test
+    void compareAllConvertsLongDistanceFailuresWithoutEscapingExceptions() {
+        GraphRequest request = request(
+                "DIJKSTRA",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", 1)
+        );
+
+        List<RouteResult> results = assertDoesNotThrow(() -> routingService.compareAll(request));
+
+        assertEquals(RoutingService.ALGORITHMS.size(), results.size());
+        RouteResult dijkstra = results.stream()
+                .filter(result -> "DIJKSTRA".equals(result.getAlgorithm()))
+                .findFirst()
+                .orElseThrow();
+        RouteResult bellmanFord = results.stream()
+                .filter(result -> "BELLMAN_FORD".equals(result.getAlgorithm()))
+                .findFirst()
+                .orElseThrow();
+        assertRouteRangeFailure("DIJKSTRA", dijkstra);
+        assertRouteRangeFailure("BELLMAN_FORD", bellmanFord);
+    }
+
+    private void assertRouteRangeFailure(String algorithm, RouteResult result) {
+        assertEquals(algorithm, result.getAlgorithm());
+        assertFalse(result.isFound(), algorithm);
+        assertEquals(List.of(), result.getPath(), algorithm);
+        assertEquals(ROUTE_COST_RANGE_MESSAGE, result.getMessage(), algorithm);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<String> reconstructPathSafely(
+            String source,
+            String destination,
+            Map<String, String> previous,
+            Set<String> nodes) throws ReflectiveOperationException {
+
+        Method method = RoutingService.class.getDeclaredMethod(
+                "reconstructPathSafely",
+                String.class,
+                String.class,
+                Map.class,
+                Set.class
+        );
+        method.setAccessible(true);
+        return (List<String>) method.invoke(
+                routingService, source, destination, previous, nodes);
     }
 
     private void assertAllAlgorithmsRangeFail(Edge... edges) {
