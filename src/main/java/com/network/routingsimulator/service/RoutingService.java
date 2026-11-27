@@ -13,6 +13,9 @@ public class RoutingService {
     public static final List<String> ALGORITHMS =
             List.of("DIJKSTRA", "BFS", "BELLMAN_FORD", "A_STAR", "FLOYD_WARSHALL");
 
+    private static final String NEGATIVE_CYCLE_MESSAGE =
+            "Negative cycle detected; routing cannot proceed.";
+
     /* =====================================================
        PUBLIC API
     ===================================================== */
@@ -616,6 +619,20 @@ public class RoutingService {
             }
         }
 
+        for (Edge edge : allEdges) {
+            int fromCost = distance.get(edge.getSource());
+
+            if (fromCost == Integer.MAX_VALUE) {
+                continue;
+            }
+
+            if (fromCost + costOf(edge, request) < distance.get(edge.getDestination())) {
+                result.setMessage(NEGATIVE_CYCLE_MESSAGE);
+                result.setFound(false);
+                return result;
+            }
+        }
+
         RouteResult finished = finish(result, previous, distance, nodes);
         finished.setVisitedNodes(nodes.size());
         return finished;
@@ -851,6 +868,16 @@ public class RoutingService {
 
         int s = index.get(request.getSource());
         int t = index.get(request.getDestination());
+
+        for (int k = 0; k < n; k++) {
+            if (dist[s][k] != Integer.MAX_VALUE
+                    && dist[k][k] < 0
+                    && dist[k][t] != Integer.MAX_VALUE) {
+                result.setMessage(NEGATIVE_CYCLE_MESSAGE);
+                result.setFound(false);
+                return result;
+            }
+        }
 
         if (dist[s][t] == Integer.MAX_VALUE) {
             result.setMessage("No route available between " + request.getSource()

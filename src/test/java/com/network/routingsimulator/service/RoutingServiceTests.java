@@ -89,6 +89,103 @@ class RoutingServiceTests {
         assertEquals(3, result.getHops());
     }
 
+    @Test
+    void bellmanFordDetectsReachableNegativeCycle() {
+        GraphRequest request = request(
+                "BELLMAN_FORD",
+                "S",
+                "T",
+                new Edge("S", "A", 1),
+                new Edge("A", "S", -2),
+                new Edge("A", "T", 1)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertNegativeCycle(result);
+    }
+
+    @Test
+    void bellmanFordDoesNotRejectUnreachableNegativeCycle() {
+        GraphRequest request = request(
+                "BELLMAN_FORD",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                new Edge("A", "B", 1),
+                new Edge("B", "A", -2)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "T"), result.getPath());
+        assertEquals(5, result.getCost());
+    }
+
+    @Test
+    void floydWarshallDetectsNegativeCycleAffectingRequestedRoute() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "A", 1),
+                new Edge("A", "S", -2),
+                new Edge("A", "T", 1)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertNegativeCycle(result);
+    }
+
+    @Test
+    void floydWarshallIgnoresDisconnectedNegativeCycle() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                new Edge("A", "B", 1),
+                new Edge("B", "A", -2)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "T"), result.getPath());
+        assertEquals(5, result.getCost());
+        assertEquals(1, result.getHops());
+    }
+
+    @Test
+    void floydWarshallReturnsCorrectRouteWithoutNegativeCycle() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "A", 2),
+                new Edge("A", "T", 3),
+                new Edge("S", "T", 10)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "A", "T"), result.getPath());
+        assertEquals(5, result.getCost());
+        assertEquals(2, result.getHops());
+    }
+
+    private void assertNegativeCycle(RouteResult result) {
+        assertFalse(result.isFound());
+        assertEquals(List.of(), result.getPath());
+        assertEquals(
+                "Negative cycle detected; routing cannot proceed.",
+                result.getMessage()
+        );
+    }
+
     private GraphRequest request(
             String algorithm,
             String source,
