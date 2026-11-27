@@ -81,14 +81,23 @@ public class Edge {
      * Dynamic cost used by routing algorithms:
      * Current Cost = Distance(weight) + Traffic Penalty + Latency
      */
-    public int effectiveCost() {
+    public long effectiveCostExact() {
 
-        int penalty = switch (trafficLevel == null ? "LOW" : trafficLevel.toUpperCase()) {
-            case "HIGH" -> (int) Math.round(weight * 0.8);
-            case "MEDIUM" -> (int) Math.round(weight * 0.3);
-            default -> 0;
+        long penalty = switch (trafficLevel == null ? "LOW" : trafficLevel.toUpperCase()) {
+            case "HIGH" -> Math.round(weight * 0.8);
+            case "MEDIUM" -> Math.round(weight * 0.3);
+            default -> 0L;
         };
 
-        return weight + penalty + latency;
+        return Math.addExact(Math.addExact((long) weight, penalty), (long) latency);
+    }
+
+    /**
+     * Int-compatible effective cost.
+     *
+     * @throws ArithmeticException if the exact cost is outside the int range
+     */
+    public int effectiveCost() {
+        return Math.toIntExact(effectiveCostExact());
     }
 }

@@ -41,7 +41,7 @@ public class AnalyticsService {
                 .orElse(0);
 
         double averageEffectiveCost = edges.stream()
-                .mapToInt(e -> request.isUseTraffic() ? e.effectiveCost() : e.getWeight())
+                .mapToLong(e -> request.isUseTraffic() ? e.effectiveCostExact() : e.getWeight())
                 .average()
                 .orElse(0);
 

@@ -8,11 +8,15 @@ import org.junit.jupiter.api.Test;
 import java.util.LinkedHashSet;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RoutingServiceTests {
+
+    private static final String EDGE_COST_RANGE_MESSAGE =
+            "Edge cost is outside the supported integer range.";
 
     private final RoutingService routingService = new RoutingService();
 
@@ -175,6 +179,245 @@ class RoutingServiceTests {
         assertEquals(List.of("S", "A", "T"), result.getPath());
         assertEquals(5, result.getCost());
         assertEquals(2, result.getHops());
+    }
+
+    @Test
+    void allAlgorithmsRejectActiveOutOfRangeEdge() {
+        assertAllAlgorithmsRangeFail(
+                new Edge("S", "T", 5),
+                outOfRangeEdge("X", "Y")
+        );
+    }
+
+    @Test
+    void bfsRejectsOutOfRangeEdgeInUnreachableComponent() {
+        GraphRequest request = request(
+                "BFS",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                outOfRangeEdge("X", "Y")
+        );
+        request.setUseTraffic(true);
+
+        assertRangeFailure("BFS", routingService.route(request));
+    }
+
+    @Test
+    void bfsRejectsOutOfRangeEdgeToAlreadyVisitedNode() {
+        GraphRequest request = request(
+                "BFS",
+                "S",
+                "T",
+                new Edge("S", "A", 1),
+                new Edge("S", "T", 5),
+                outOfRangeEdge("A", "S")
+        );
+        request.setUseTraffic(true);
+
+        assertRangeFailure("BFS", routingService.route(request));
+    }
+
+    @Test
+    void allAlgorithmsRejectNegativeEffectiveCostUnderflow() {
+        assertAllAlgorithmsRangeFail(
+                new Edge("S", "T", 5),
+                underflowEdge("X", "Y")
+        );
+    }
+
+    @Test
+    void disabledOutOfRangeEdgeIsIgnoredByAllAlgorithms() {
+        Edge disabled = outOfRangeEdge("X", "Y");
+        disabled.setDisabled(true);
+        GraphRequest request = request(
+                "DIJKSTRA",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                disabled
+        );
+
+        assertAllAlgorithmsFindDirectRoute(request, true, 5);
+    }
+
+    @Test
+    void failedOutOfRangeEdgeIsIgnoredByAllAlgorithms() {
+        GraphRequest request = request(
+                "DIJKSTRA",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                outOfRangeEdge("X", "Y")
+        );
+        request.setFailedEdges(List.of("X->Y"));
+
+        assertAllAlgorithmsFindDirectRoute(request, true, 5);
+    }
+
+    @Test
+    void edgeTouchingFailedNodeIsIgnoredByAllAlgorithms() {
+        GraphRequest request = request(
+                "DIJKSTRA",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                outOfRangeEdge("X", "Y")
+        );
+        request.setFailedNodes(List.of("X"));
+
+        assertAllAlgorithmsFindDirectRoute(request, true, 5);
+    }
+
+    @Test
+    void endpointValidationPrecedesRangeValidationForAllAlgorithms() {
+        GraphRequest request = request(
+                "DIJKSTRA",
+                "MISSING",
+                "T",
+                new Edge("S", "T", 5),
+                outOfRangeEdge("X", "Y")
+        );
+        request.setUseTraffic(true);
+        request.setFailedNodes(List.of("MISSING"));
+
+        for (String algorithm : RoutingService.ALGORITHMS) {
+            request.setAlgorithm(algorithm);
+            RouteResult result = routingService.route(request);
+
+            assertEquals(algorithm, result.getAlgorithm());
+            assertFalse(result.isFound(), algorithm);
+            assertEquals(List.of(), result.getPath(), algorithm);
+            assertEquals(
+                    "Source or destination node is unavailable.",
+                    result.getMessage(),
+                    algorithm
+            );
+        }
+    }
+
+    @Test
+    void compareAllReturnsFiveRangeFailuresWithoutException() {
+        GraphRequest request = request(
+                "DIJKSTRA",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                outOfRangeEdge("X", "Y")
+        );
+        request.setUseTraffic(true);
+
+        List<RouteResult> results = assertDoesNotThrow(() -> routingService.compareAll(request));
+
+        assertEquals(RoutingService.ALGORITHMS.size(), results.size());
+        for (int i = 0; i < results.size(); i++) {
+            assertRangeFailure(RoutingService.ALGORITHMS.get(i), results.get(i));
+        }
+    }
+
+    @Test
+    void compareAllIgnoresFilteredOutOfRangeEdges() {
+        Edge disabled = outOfRangeEdge("X", "Y");
+        disabled.setDisabled(true);
+        GraphRequest request = request(
+                "DIJKSTRA",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                disabled
+        );
+        request.setUseTraffic(true);
+
+        List<RouteResult> results = routingService.compareAll(request);
+
+        assertEquals(RoutingService.ALGORITHMS.size(), results.size());
+        for (int i = 0; i < results.size(); i++) {
+            RouteResult result = results.get(i);
+            assertEquals(RoutingService.ALGORITHMS.get(i), result.getAlgorithm());
+            assertTrue(result.isFound(), result.getAlgorithm());
+            assertEquals(List.of("S", "T"), result.getPath());
+            assertEquals(5, result.getCost());
+        }
+    }
+
+    @Test
+    void bellmanFordAndFloydWarshallUseExactTrafficPenalties() {
+        Edge medium = new Edge("S", "A", 4);
+        medium.setTrafficLevel("MEDIUM");
+
+        for (String algorithm : List.of("BELLMAN_FORD", "FLOYD_WARSHALL")) {
+            GraphRequest request = request(
+                    algorithm,
+                    "S",
+                    "T",
+                    new Edge("S", "T", 10),
+                    medium,
+                    new Edge("A", "T", 1)
+            );
+            request.setUseTraffic(true);
+
+            RouteResult result = routingService.route(request);
+
+            assertTrue(result.isFound(), algorithm);
+            assertEquals(List.of("S", "A", "T"), result.getPath(), algorithm);
+            assertEquals(6, result.getCost(), algorithm);
+            assertEquals(2, result.getHops(), algorithm);
+        }
+    }
+
+    @Test
+    void trafficDisabledUsesRawWeightForAllAlgorithms() {
+        Edge edge = new Edge("S", "T", 10);
+        edge.setLatency(100);
+        edge.setTrafficLevel("HIGH");
+        GraphRequest request = request("DIJKSTRA", "S", "T", edge);
+
+        assertAllAlgorithmsFindDirectRoute(request, false, 10);
+    }
+
+    private void assertAllAlgorithmsRangeFail(Edge... edges) {
+        for (String algorithm : RoutingService.ALGORITHMS) {
+            GraphRequest request = request(algorithm, "S", "T", edges);
+            request.setUseTraffic(true);
+            assertRangeFailure(algorithm, routingService.route(request));
+        }
+    }
+
+    private void assertAllAlgorithmsFindDirectRoute(
+            GraphRequest request,
+            boolean useTraffic,
+            int expectedCost) {
+
+        request.setUseTraffic(useTraffic);
+        for (String algorithm : RoutingService.ALGORITHMS) {
+            request.setAlgorithm(algorithm);
+            RouteResult result = routingService.route(request);
+
+            assertEquals(algorithm, result.getAlgorithm());
+            assertTrue(result.isFound(), algorithm);
+            assertEquals(List.of("S", "T"), result.getPath(), algorithm);
+            assertEquals(expectedCost, result.getCost(), algorithm);
+            assertEquals(1, result.getHops(), algorithm);
+        }
+    }
+
+    private void assertRangeFailure(String algorithm, RouteResult result) {
+        assertEquals(algorithm, result.getAlgorithm());
+        assertFalse(result.isFound(), algorithm);
+        assertEquals(List.of(), result.getPath(), algorithm);
+        assertEquals(EDGE_COST_RANGE_MESSAGE, result.getMessage(), algorithm);
+    }
+
+    private Edge outOfRangeEdge(String source, String destination) {
+        Edge edge = new Edge(source, destination, Integer.MAX_VALUE);
+        edge.setLatency(1);
+        return edge;
+    }
+
+    private Edge underflowEdge(String source, String destination) {
+        Edge edge = new Edge(source, destination, Integer.MIN_VALUE);
+        edge.setLatency(-1);
+        return edge;
     }
 
     private void assertNegativeCycle(RouteResult result) {

@@ -16,6 +16,9 @@ public class RoutingService {
     private static final String NEGATIVE_CYCLE_MESSAGE =
             "Negative cycle detected; routing cannot proceed.";
 
+    private static final String EDGE_COST_RANGE_MESSAGE =
+            "Edge cost is outside the supported integer range.";
+
     /* =====================================================
        PUBLIC API
     ===================================================== */
@@ -27,13 +30,19 @@ public class RoutingService {
                 : request.getAlgorithm().toUpperCase();
 
         long start = System.nanoTime();
-        RouteResult result = switch (algorithm) {
-            case "BFS" -> bfs(request);
-            case "BELLMAN_FORD" -> bellmanFord(request);
-            case "A_STAR" -> aStar(request);
-            case "FLOYD_WARSHALL" -> floydWarshall(request);
-            default -> dijkstra(request);
-        };
+        RouteResult result;
+        try {
+            result = switch (algorithm) {
+                case "BFS" -> bfs(request);
+                case "BELLMAN_FORD" -> bellmanFord(request);
+                case "A_STAR" -> aStar(request);
+                case "FLOYD_WARSHALL" -> floydWarshall(request);
+                default -> dijkstra(request);
+            };
+        } catch (EdgeCostRangeException ex) {
+            result = baseResult(request, algorithm);
+            result.setMessage(EDGE_COST_RANGE_MESSAGE);
+        }
         long elapsed = System.nanoTime() - start;
 
         result.setExecutionTimeMs(Math.max(elapsed / 1_000_000.0, 0.01));
@@ -238,8 +247,33 @@ public class RoutingService {
         return false;
     }
 
+    private long exactCostOf(Edge edge, GraphRequest request) {
+        return request.isUseTraffic() ? edge.effectiveCostExact() : edge.getWeight();
+    }
+
     private int costOf(Edge edge, GraphRequest request) {
-        return request.isUseTraffic() ? edge.effectiveCost() : edge.getWeight();
+        long cost = exactCostOf(edge, request);
+        if (cost < Integer.MIN_VALUE || cost > Integer.MAX_VALUE) {
+            throw new EdgeCostRangeException();
+        }
+        return (int) cost;
+    }
+
+    private void validateActiveEdgeCostRange(
+            Map<String, List<Edge>> graph,
+            GraphRequest request) {
+
+        for (List<Edge> edges : graph.values()) {
+            for (Edge edge : edges) {
+                costOf(edge, request);
+            }
+        }
+    }
+
+    private static final class EdgeCostRangeException extends RuntimeException {
+        private EdgeCostRangeException() {
+            super(EDGE_COST_RANGE_MESSAGE);
+        }
     }
 
     private boolean hasNegativeEdgeCost(
@@ -391,6 +425,8 @@ public class RoutingService {
             return result;
         }
 
+        validateActiveEdgeCostRange(graph, request);
+
         if (hasNegativeEdgeCost(graph, request)) {
             result.setMessage(
                     "Dijkstra cannot process negative edge costs. Use Bellman-Ford instead."
@@ -471,6 +507,8 @@ public class RoutingService {
             result.setMessage("Source or destination node is unavailable.");
             return result;
         }
+
+        validateActiveEdgeCostRange(graph, request);
 
         Map<String, Integer> distance = new LinkedHashMap<>();
         Map<String, String> previous = new HashMap<>();
@@ -570,6 +608,8 @@ public class RoutingService {
             return result;
         }
 
+        validateActiveEdgeCostRange(graph, request);
+
         Map<String, Integer> distance = new LinkedHashMap<>();
         Map<String, String> previous = new HashMap<>();
 
@@ -653,6 +693,8 @@ public class RoutingService {
             result.setMessage("Source or destination node is unavailable.");
             return result;
         }
+
+        validateActiveEdgeCostRange(graph, request);
 
         if (hasNegativeEdgeCost(graph, request)) {
             result.setMessage(
@@ -803,6 +845,8 @@ public class RoutingService {
             result.setMessage("Source or destination node is unavailable.");
             return result;
         }
+
+        validateActiveEdgeCostRange(graph, request);
 
         int n = nodes.size();
         Map<String, Integer> index = new HashMap<>();
