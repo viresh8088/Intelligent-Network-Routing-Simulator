@@ -291,9 +291,20 @@ public class RoutingService {
     private record DistanceEntry(String node, long distance) {
     }
 
+    private record AStarEntry(String node, long fScore) {
+    }
+
     private static long addDistance(long current, long edgeCost) {
         try {
             return Math.addExact(current, edgeCost);
+        } catch (ArithmeticException ex) {
+            throw new DistanceRangeException();
+        }
+    }
+
+    private static long multiplyDistance(long first, long second) {
+        try {
+            return Math.multiplyExact(first, second);
         } catch (ArithmeticException ex) {
             throw new DistanceRangeException();
         }
@@ -860,27 +871,35 @@ public class RoutingService {
 
         Map<String, Integer> hopHeuristic = hopDistanceTo(request, graph, request.getDestination());
 
-        Map<String, Integer> gScore = new LinkedHashMap<>();
+        Map<String, Long> gScore = new LinkedHashMap<>();
         Map<String, String> previous = new HashMap<>();
         Set<String> visited = new LinkedHashSet<>();
 
-        nodes.forEach(node -> gScore.put(node, Integer.MAX_VALUE));
-        gScore.put(request.getSource(), 0);
+        nodes.forEach(node -> gScore.put(node, Long.MAX_VALUE));
+        gScore.put(request.getSource(), 0L);
 
-        Comparator<String> byF = Comparator.<String>comparingInt(
-                n -> fValue(n, gScore, hopHeuristic, minEdge))
-                .thenComparing(Comparator.naturalOrder());
+        Comparator<AStarEntry> byF = Comparator.comparingLong(AStarEntry::fScore)
+                .thenComparing(AStarEntry::node);
 
-        PriorityQueue<String> open = new PriorityQueue<>(byF);
-        open.add(request.getSource());
+        PriorityQueue<AStarEntry> open = new PriorityQueue<>(byF);
+        open.add(new AStarEntry(
+                request.getSource(),
+                fValue(request.getSource(), gScore, hopHeuristic, minEdge)
+        ));
 
         int stepNumber = 1;
 
         while (!open.isEmpty()) {
 
-            String current = open.poll();
+            AStarEntry entry = open.poll();
+            String current = entry.node();
 
             if (visited.contains(current)) {
+                continue;
+            }
+
+            long currentF = fValue(current, gScore, hopHeuristic, minEdge);
+            if (entry.fScore() != currentF) {
                 continue;
             }
 
@@ -891,21 +910,24 @@ public class RoutingService {
 
             for (Edge edge : graph.getOrDefault(current, List.of())) {
 
-                int candidate = gScore.get(current) + costOf(edge, request);
+                long candidate = addDistance(gScore.get(current), costOf(edge, request));
 
                 if (candidate < gScore.get(edge.getDestination())) {
                     gScore.put(edge.getDestination(), candidate);
                     previous.put(edge.getDestination(), current);
                     relaxed.add(current + "->" + edge.getDestination());
+                    open.add(new AStarEntry(
+                            edge.getDestination(),
+                            fValue(edge.getDestination(), gScore, hopHeuristic, minEdge)
+                    ));
                 }
 
                 if (!visited.contains(edge.getDestination())) {
                     frontier.add(edge.getDestination());
-                    open.add(edge.getDestination());
                 }
             }
 
-            result.getAnimation().add(step(
+            result.getAnimation().add(stepLong(
                     stepNumber++,
                     current,
                     visited,
@@ -920,29 +942,24 @@ public class RoutingService {
             }
         }
 
-        RouteResult finished = finish(result, previous, gScore, nodes);
+        RouteResult finished = finishLong(result, previous, gScore, nodes);
         finished.setVisitedNodes(visited.size());
         return finished;
     }
 
-    private int fValue(String node,
-                        Map<String, Integer> gScore,
+    private long fValue(String node,
+                        Map<String, Long> gScore,
                         Map<String, Integer> heuristic,
                         int minEdge) {
 
-        int g = gScore.getOrDefault(node, Integer.MAX_VALUE);
+        long g = gScore.getOrDefault(node, Long.MAX_VALUE);
 
-        if (g >= Integer.MAX_VALUE) {
-            return Integer.MAX_VALUE;
+        if (g == Long.MAX_VALUE) {
+            return Long.MAX_VALUE;
         }
 
-        int h = heuristic.getOrDefault(node, 0);
-
-        if (h >= Integer.MAX_VALUE) {
-            return Integer.MAX_VALUE;
-        }
-
-        return g + h * minEdge;
+        long h = heuristic.getOrDefault(node, 0);
+        return addDistance(g, multiplyDistance(h, minEdge));
     }
 
     private Map<String, Integer> hopDistanceTo(GraphRequest request,

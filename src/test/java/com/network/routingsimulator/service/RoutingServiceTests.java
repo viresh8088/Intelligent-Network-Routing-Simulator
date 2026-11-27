@@ -83,6 +83,226 @@ class RoutingServiceTests {
     }
 
     @Test
+    void aStarAcceptsExactIntegerMaxValueRoute() {
+        GraphRequest request = request(
+                "A_STAR",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE - 1),
+                new Edge("A", "T", 1)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "A", "T"), result.getPath());
+        assertEquals(Integer.MAX_VALUE, result.getCost());
+        assertEquals(2, result.getHops());
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(Integer.MAX_VALUE).equals(step.getDistances().get("T"))));
+    }
+
+    @Test
+    void aStarRejectsPositiveAccumulatedOverflow() {
+        GraphRequest request = request(
+                "A_STAR",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", 1)
+        );
+
+        assertRouteRangeFailure("A_STAR", routingService.route(request));
+    }
+
+    @Test
+    void aStarAllowsFScoreAboveIntWhenValidRouteExists() {
+        GraphRequest request = request(
+                "A_STAR",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", 1)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "T"), result.getPath());
+        assertEquals(5, result.getCost());
+        assertEquals(1, result.getHops());
+    }
+
+    @Test
+    void aStarAllowsHeuristicMultiplicationBeyondIntWithValidRoute() {
+        GraphRequest request = request(
+                "A_STAR",
+                "S",
+                "T",
+                new Edge("S", "T", Integer.MAX_VALUE),
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "B", Integer.MAX_VALUE),
+                new Edge("B", "T", Integer.MAX_VALUE)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "T"), result.getPath());
+        assertEquals(Integer.MAX_VALUE, result.getCost());
+        assertEquals(1, result.getHops());
+    }
+
+    @Test
+    void aStarSkipsStalePriorityQueueEntries() {
+        GraphRequest request = request(
+                "A_STAR",
+                "S",
+                "T",
+                new Edge("S", "A", 10),
+                new Edge("S", "B", 1),
+                new Edge("B", "A", 1),
+                new Edge("A", "T", 1)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "B", "A", "T"), result.getPath());
+        assertEquals(3, result.getCost());
+        assertEquals(3, result.getHops());
+    }
+
+    @Test
+    void aStarZeroWeightCycleDoesNotLoop() {
+        GraphRequest request = request(
+                "A_STAR",
+                "S",
+                "T",
+                new Edge("S", "A", 0),
+                new Edge("A", "S", 0),
+                new Edge("A", "T", 0)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "A", "T"), result.getPath());
+        assertEquals(0, result.getCost());
+        assertEquals(2, result.getHops());
+    }
+
+    @Test
+    void aStarDeadEndHeuristicStillReturnsOptimalRoute() {
+        GraphRequest request = request(
+                "A_STAR",
+                "S",
+                "T",
+                new Edge("S", "A", 1),
+                new Edge("A", "T", 1),
+                new Edge("S", "X", 1)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "A", "T"), result.getPath());
+        assertEquals(2, result.getCost());
+        assertEquals(2, result.getHops());
+    }
+
+    @Test
+    void aStarSourceEqualsDestinationReturnsZeroCost() {
+        GraphRequest request = request("A_STAR", "S", "S");
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S"), result.getPath());
+        assertEquals(0, result.getCost());
+        assertEquals(0, result.getHops());
+    }
+
+    @Test
+    void aStarAnimationMapsSentinelAndClampsLongGScore() {
+        GraphRequest request = request(
+                "A_STAR",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", 1)
+        );
+        request.setNodes(List.of("S", "T", "A", "X"));
+
+        RouteResult result = routingService.route(request);
+
+        assertRouteRangeFailure("A_STAR", result);
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(-1).equals(step.getDistances().get("X"))));
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(Integer.MAX_VALUE).equals(step.getDistances().get("A"))));
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(Integer.MAX_VALUE).equals(step.getDistances().get("T"))));
+    }
+
+    @Test
+    void aStarUnreachableDestinationUsesLongSentinel() {
+        GraphRequest request = request("A_STAR", "S", "T");
+
+        RouteResult result = routingService.route(request);
+
+        assertFalse(result.isFound());
+        assertEquals(List.of(), result.getPath());
+        assertEquals("No route available between S and T.", result.getMessage());
+    }
+
+    @Test
+    void aStarCompareAllContainsControlledRangeFailure() {
+        GraphRequest request = request(
+                "A_STAR",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", 1)
+        );
+
+        List<RouteResult> results = assertDoesNotThrow(() -> routingService.compareAll(request));
+
+        assertEquals(RoutingService.ALGORITHMS.size(), results.size());
+        RouteResult aStar = results.stream()
+                .filter(result -> "A_STAR".equals(result.getAlgorithm()))
+                .findFirst()
+                .orElseThrow();
+        assertRouteRangeFailure("A_STAR", aStar);
+    }
+
+    @Test
+    void aStarOverflowAndStaleRequestsTerminateWithinTimeout() {
+        GraphRequest overflow = request(
+                "A_STAR",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", 1)
+        );
+        GraphRequest stale = request(
+                "A_STAR",
+                "S",
+                "T",
+                new Edge("S", "A", 10),
+                new Edge("S", "B", 1),
+                new Edge("B", "A", 1),
+                new Edge("A", "T", 1)
+        );
+
+        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
+            assertDoesNotThrow(() -> routingService.route(overflow));
+            assertDoesNotThrow(() -> routingService.route(stale));
+        });
+    }
+
+    @Test
     void bellmanFordFindsOptimalPathWithNegativeEdgeAndNoNegativeCycle() {
         GraphRequest request = request(
                 "BELLMAN_FORD",
