@@ -577,6 +577,14 @@ public class RoutingService {
 
         Map<String, List<Edge>> graph = buildAdjacency(request);
         Set<String> nodes = collectNodes(request);
++        // Ensure source and destination are present even if request.setNodes omitted them
++        if (request.getSource() != null) {
++            nodes.add(request.getSource());
++        }
++        if (request.getDestination() != null) {
++            nodes.add(request.getDestination());
++        }
+
 
         if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
             result.setMessage("Source or destination node is unavailable.");
@@ -661,6 +669,14 @@ public class RoutingService {
 
         Map<String, List<Edge>> graph = buildAdjacency(request);
         Set<String> nodes = collectNodes(request);
++        // Ensure source and destination are present even if request.setNodes omitted them
++        if (request.getSource() != null) {
++            nodes.add(request.getSource());
++        }
++        if (request.getDestination() != null) {
++            nodes.add(request.getDestination());
++        }
+
 
         if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
             result.setMessage("Source or destination node is unavailable.");
@@ -669,12 +685,22 @@ public class RoutingService {
 
         validateActiveEdgeCostRange(graph, request);
 
-        Map<String, Integer> distance = new LinkedHashMap<>();
+        // Early return for source equals destination (preserve order of checks)
+        if (request.getSource() != null && request.getSource().equals(request.getDestination())) {
+            result.setFound(true);
+            result.setPath(List.of(request.getSource()));
+            result.setCost(0);
+            result.setHops(0);
+            result.setMessage("Route found using " + prettyName(result.getAlgorithm()) + ".");
+            return result;
+        }
+
+        Map<String, Long> distance = new LinkedHashMap<>();
         Map<String, String> previous = new HashMap<>();
         Set<String> visited = new LinkedHashSet<>();
 
-        nodes.forEach(node -> distance.put(node, Integer.MAX_VALUE));
-        distance.put(request.getSource(), 0);
+        nodes.forEach(node -> distance.put(node, Long.MAX_VALUE));
+        distance.put(request.getSource(), 0L);
 
         Queue<String> queue = new LinkedList<>();
         queue.add(request.getSource());
@@ -697,10 +723,10 @@ public class RoutingService {
             for (Edge edge : graph.getOrDefault(current, List.of())) {
 
                 if (!visited.contains(edge.getDestination())
-                        && distance.get(edge.getDestination()) == Integer.MAX_VALUE) {
+                        && distance.get(edge.getDestination()) == Long.MAX_VALUE) {
 
-                    distance.put(edge.getDestination(),
-                            distance.get(current) + costOf(edge, request));
+                    long newDist = addDistance(distance.get(current), costOf(edge, request));
+                    distance.put(edge.getDestination(), newDist);
                     previous.put(edge.getDestination(), current);
                     relaxed.add(current + "->" + edge.getDestination());
                     frontier.add(edge.getDestination());
@@ -708,7 +734,7 @@ public class RoutingService {
                 }
             }
 
-            result.getAnimation().add(step(
+            result.getAnimation().add(stepLong(
                     stepNumber++,
                     current,
                     visited,
@@ -719,13 +745,9 @@ public class RoutingService {
             ));
         }
 
-        RouteResult finished = finish(result, previous, distance, nodes);
+        // Use long‑distance finaliser for safe path reconstruction
+        RouteResult finished = finishLong(result, previous, distance, nodes);
         finished.setVisitedNodes(visited.size());
-
-        if (finished.isFound()) {
-            // Recompute real cost along the hop-shortest path
-            finished.setCost(pathCost(finished.getPath(), graph, request));
-        }
 
         return finished;
     }
@@ -761,6 +783,14 @@ public class RoutingService {
 
         Map<String, List<Edge>> graph = buildAdjacency(request);
         Set<String> nodes = collectNodes(request);
++        // Ensure source and destination are present even if request.setNodes omitted them
++        if (request.getSource() != null) {
++            nodes.add(request.getSource());
++        }
++        if (request.getDestination() != null) {
++            nodes.add(request.getDestination());
++        }
+
 
         if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
             result.setMessage("Source or destination node is unavailable.");
@@ -847,6 +877,14 @@ public class RoutingService {
 
         Map<String, List<Edge>> graph = buildAdjacency(request);
         Set<String> nodes = collectNodes(request);
++        // Ensure source and destination are present even if request.setNodes omitted them
++        if (request.getSource() != null) {
++            nodes.add(request.getSource());
++        }
++        if (request.getDestination() != null) {
++            nodes.add(request.getDestination());
++        }
+
 
         if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
             result.setMessage("Source or destination node is unavailable.");

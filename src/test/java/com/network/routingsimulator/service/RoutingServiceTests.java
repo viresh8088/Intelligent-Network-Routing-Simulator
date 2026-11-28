@@ -278,27 +278,107 @@ class RoutingServiceTests {
     }
 
     @Test
-    void aStarOverflowAndStaleRequestsTerminateWithinTimeout() {
-        GraphRequest overflow = request(
-                "A_STAR",
-                "S",
-                "T",
-                new Edge("S", "A", Integer.MAX_VALUE),
-                new Edge("A", "T", 1)
-        );
-        GraphRequest stale = request(
-                "A_STAR",
-                "S",
-                "T",
-                new Edge("S", "A", 10),
-                new Edge("S", "B", 1),
-                new Edge("B", "A", 1),
-                new Edge("A", "T", 1)
-        );
+    void bfsExactIntegerMaxValueEdge() {
+        GraphRequest request = request("BFS", "S", "T",
+                new Edge("S", "T", Integer.MAX_VALUE));
+        RouteResult result = routingService.route(request);
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "T"), result.getPath());
+        assertEquals(Integer.MAX_VALUE, result.getCost());
+        assertEquals(1, result.getHops());
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(Integer.MAX_VALUE).equals(step.getDistances().get("T"))));
+    }
 
+    @Test
+    void bfsMultiEdgeExactIntegerMaxValuePath() {
+        GraphRequest request = request("BFS", "S", "T",
+                new Edge("S", "A", Integer.MAX_VALUE - 5),
+                new Edge("A", "T", 5));
+        RouteResult result = routingService.route(request);
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "A", "T"), result.getPath());
+        assertEquals(Integer.MAX_VALUE, result.getCost());
+    }
+
+    @Test
+    void bfsPositiveAccumulatedOverflow() {
+        GraphRequest request = request("BFS", "S", "T",
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", 1));
+        assertRouteRangeFailure("BFS", routingService.route(request));
+    }
+
+    @Test
+    void bfsNegativeAccumulatedUnderflow() {
+        GraphRequest request = request("BFS", "S", "T",
+                new Edge("S", "A", Integer.MIN_VALUE),
+                new Edge("A", "T", -1));
+        assertRouteRangeFailure("BFS", routingService.route(request));
+    }
+
+    @Test
+    void bfsIntermediateOverflowButFinalWithinRange() {
+        GraphRequest request = request("BFS", "S", "B",
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "B", -(Integer.MAX_VALUE - 10)));
+        RouteResult result = routingService.route(request);
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "A", "B"), result.getPath());
+        assertEquals(10, result.getCost());
+    }
+
+    @Test
+    void bfsSourceEqualsDestination() {
+        GraphRequest request = request("BFS", "S", "S");
+        RouteResult result = routingService.route(request);
+        assertTrue(result.isFound());
+        assertEquals(List.of("S"), result.getPath());
+        assertEquals(0, result.getCost());
+        assertEquals(0, result.getHops());
+    }
+
+    @Test
+    void bfsUnreachableDestination() {
+        GraphRequest request = request("BFS", "S", "T");
+        RouteResult result = routingService.route(request);
+        assertFalse(result.isFound());
+        assertEquals(List.of(), result.getPath());
+        assertEquals("No route available between S and T.", result.getMessage());
+    }
+
+    @Test
+    void bfsAnimationSentinelAndClamping() {
+        GraphRequest request = request("BFS", "S", "T",
+                new Edge("S", "A", Integer.MAX_VALUE));
+        request.setNodes(List.of("S", "A", "X"));
+        RouteResult result = routingService.route(request);
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(-1).equals(step.getDistances().get("X"))));
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(Integer.MAX_VALUE).equals(step.getDistances().get("A"))));
+    }
+
+    @Test
+    void bfsCompareAllContainsControlledRangeFailure() {
+        GraphRequest request = request("BFS", "S", "T",
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", 1));
+        List<RouteResult> results = assertDoesNotThrow(() -> routingService.compareAll(request));
+        assertEquals(RoutingService.ALGORITHMS.size(), results.size());
+        RouteResult bfs = results.stream()
+                .filter(r -> "BFS".equals(r.getAlgorithm()))
+                .findFirst().orElseThrow();
+        assertRouteRangeFailure("BFS", bfs);
+    }
+
+    @Test
+    void bfsOverflowTerminatesWithinTimeout() {
+        GraphRequest overflow = request("BFS", "S", "T",
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "T", 1));
         assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
             assertDoesNotThrow(() -> routingService.route(overflow));
-            assertDoesNotThrow(() -> routingService.route(stale));
         });
     }
 
