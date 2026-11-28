@@ -1019,17 +1019,17 @@ public class RoutingService {
             index.put(nodes.get(i), i);
         }
 
-        int[][] dist = new int[n][n];
+        long[][] dist = new long[n][n];
         int[][] next = new int[n][n];
 
-        for (int[] row : dist) {
-            Arrays.fill(row, Integer.MAX_VALUE);
+        for (long[] row : dist) {
+            Arrays.fill(row, Long.MAX_VALUE);
         }
         for (int[] row : next) {
             Arrays.fill(row, -1);
         }
         for (int i = 0; i < n; i++) {
-            dist[i][i] = 0;
+            dist[i][i] = 0L;
         }
 
         for (Edge edge : graph.values().stream().flatMap(List::stream).toList()) {
@@ -1048,23 +1048,25 @@ public class RoutingService {
         for (int k = 0; k < n; k++) {
             for (int i = 0; i < n; i++) {
                 for (int j = 0; j < n; j++) {
-                    if (dist[i][k] == Integer.MAX_VALUE || dist[k][j] == Integer.MAX_VALUE) {
+                    if (dist[i][k] == Long.MAX_VALUE || dist[k][j] == Long.MAX_VALUE) {
                         continue;
                     }
-                    if (dist[i][k] + dist[k][j] < dist[i][j]) {
-                        dist[i][j] = dist[i][k] + dist[k][j];
+
+                    long candidate = addDistance(dist[i][k], dist[k][j]);
+                    if (candidate < dist[i][j]) {
+                        dist[i][j] = candidate;
                         next[i][j] = next[i][k];
                     }
                 }
             }
 
-            Map<String, Integer> distanceSnapshot = new LinkedHashMap<>();
+            Map<String, Long> distanceSnapshot = new LinkedHashMap<>();
             int s = index.get(request.getSource());
             for (int j = 0; j < n; j++) {
                 distanceSnapshot.put(nodes.get(j), dist[s][j]);
             }
 
-            result.getAnimation().add(step(
+            result.getAnimation().add(stepLong(
                     stepNumber++,
                     nodes.get(k),
                     emptyVisited,
@@ -1079,30 +1081,30 @@ public class RoutingService {
         int t = index.get(request.getDestination());
 
         for (int k = 0; k < n; k++) {
-            if (dist[s][k] != Integer.MAX_VALUE
+            if (dist[s][k] != Long.MAX_VALUE
                     && dist[k][k] < 0
-                    && dist[k][t] != Integer.MAX_VALUE) {
+                    && dist[k][t] != Long.MAX_VALUE) {
                 result.setMessage(NEGATIVE_CYCLE_MESSAGE);
                 result.setFound(false);
                 return result;
             }
         }
 
-        if (dist[s][t] == Integer.MAX_VALUE) {
+        if (dist[s][t] == Long.MAX_VALUE) {
             result.setMessage("No route available between " + request.getSource()
                     + " and " + request.getDestination() + ".");
             return result;
         }
 
-        List<String> path = new ArrayList<>();
-        int current = s;
-
-        while (current != -1) {
-            path.add(nodes.get(current));
-            current = next[current][t];
+        List<String> path = reconstructFloydPathSafely(s, t, nodes, next);
+        if (path == null) {
+            result.setFound(false);
+            result.setPath(List.of());
+            result.setMessage("No route available.");
+            return result;
         }
 
-        Map<String, Integer> distance = new HashMap<>();
+        Map<String, Long> distance = new HashMap<>();
         distance.put(request.getDestination(), dist[s][t]);
 
         Map<String, String> previous = new HashMap<>();
@@ -1110,8 +1112,40 @@ public class RoutingService {
             previous.put(path.get(i + 1), path.get(i));
         }
 
-        RouteResult finished = finish(result, previous, distance, new LinkedHashSet<>(nodes));
+        RouteResult finished = finishLong(result, previous, distance, new LinkedHashSet<>(nodes));
         finished.setVisitedNodes(n * n); // all-pairs matrix cells evaluated
         return finished;
+    }
+
+    private static List<String> reconstructFloydPathSafely(
+            int source,
+            int target,
+            List<String> nodes,
+            int[][] next) {
+
+        int n = nodes.size();
+        if (source < 0 || source >= n || target < 0 || target >= n) {
+            return null;
+        }
+
+        if (source == target) {
+            return List.of(nodes.get(source));
+        }
+
+        List<String> path = new ArrayList<>();
+        Set<Integer> seen = new HashSet<>();
+        int current = source;
+
+        while (true) {
+            if (current < 0 || current >= n || !seen.add(current) || path.size() >= n) {
+                return null;
+            }
+
+            path.add(nodes.get(current));
+            if (current == target) {
+                return path;
+            }
+            current = next[current][target];
+        }
     }
 }

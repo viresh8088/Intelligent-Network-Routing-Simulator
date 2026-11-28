@@ -411,6 +411,345 @@ class RoutingServiceTests {
     }
 
     @Test
+    void floydWarshallAcceptsDirectIntegerMaxValueRoute() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "T", Integer.MAX_VALUE)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "T"), result.getPath());
+        assertEquals(Integer.MAX_VALUE, result.getCost());
+        assertEquals(1, result.getHops());
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(Integer.MAX_VALUE).equals(step.getDistances().get("T"))));
+    }
+
+    @Test
+    void floydWarshallAcceptsPathTotalingIntegerMaxValue() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE - 1),
+                new Edge("A", "T", 1)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "A", "T"), result.getPath());
+        assertEquals(Integer.MAX_VALUE, result.getCost());
+        assertEquals(2, result.getHops());
+    }
+
+    @Test
+    void floydWarshallAcceptsExactIntegerMinValueRoute() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "T", Integer.MIN_VALUE)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "T"), result.getPath());
+        assertEquals(Integer.MIN_VALUE, result.getCost());
+        assertEquals(1, result.getHops());
+    }
+
+    @Test
+    void floydWarshallAcceptsIntermediateAboveIntWithFinalInsideRange() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE - 1),
+                new Edge("A", "B", 2),
+                new Edge("B", "T", -1)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "A", "B", "T"), result.getPath());
+        assertEquals(Integer.MAX_VALUE, result.getCost());
+        assertEquals(3, result.getHops());
+    }
+
+    @Test
+    void floydWarshallRejectsPositiveAccumulatedOverflow() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE - 1),
+                new Edge("A", "B", 2),
+                new Edge("B", "T", 1)
+        );
+
+        assertRouteRangeFailure("FLOYD_WARSHALL", routingService.route(request));
+    }
+
+    @Test
+    void floydWarshallRejectsNegativeAccumulatedUnderflow() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MIN_VALUE),
+                new Edge("A", "T", -1)
+        );
+
+        assertRouteRangeFailure("FLOYD_WARSHALL", routingService.route(request));
+    }
+
+    @Test
+    void floydWarshallDoesNotReportFalseNegativeCycleAfterPositiveOverflow() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "A", 0),
+                new Edge("A", "B", Integer.MAX_VALUE - 1),
+                new Edge("B", "A", 2),
+                new Edge("A", "T", 1)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "A", "T"), result.getPath());
+        assertEquals(1, result.getCost());
+        assertEquals(2, result.getHops());
+    }
+
+    @Test
+    void floydWarshallDetectsTrueNegativeCycleBeyondIntRange() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "A", 0),
+                new Edge("A", "B", Integer.MIN_VALUE),
+                new Edge("B", "A", Integer.MIN_VALUE),
+                new Edge("A", "T", 1)
+        );
+
+        assertNegativeCycle(routingService.route(request));
+    }
+
+    @Test
+    void floydWarshallIgnoresReachableCycleThatCannotReachDestination() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "A", 1),
+                new Edge("A", "B", 1),
+                new Edge("B", "A", -2),
+                new Edge("S", "T", 5)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "T"), result.getPath());
+        assertEquals(5, result.getCost());
+        assertEquals(1, result.getHops());
+    }
+
+    @Test
+    void floydWarshallIgnoresUnreachableCycleThatCanReachDestination() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                new Edge("A", "B", 1),
+                new Edge("B", "A", -2),
+                new Edge("B", "T", 1)
+        );
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S", "T"), result.getPath());
+        assertEquals(5, result.getCost());
+        assertEquals(1, result.getHops());
+    }
+
+    @Test
+    void floydWarshallSourceEqualsDestinationReturnsZeroCost() {
+        GraphRequest request = request("FLOYD_WARSHALL", "S", "S");
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(List.of("S"), result.getPath());
+        assertEquals(0, result.getCost());
+        assertEquals(0, result.getHops());
+    }
+
+    @Test
+    void floydWarshallSourceEqualsDestinationRejectsNegativeCycle() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "S",
+                new Edge("S", "S", -1)
+        );
+
+        assertNegativeCycle(routingService.route(request));
+    }
+
+    @Test
+    void floydWarshallAnimationMapsSentinelAndClampsPositiveDistance() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                new Edge("S", "A", Integer.MAX_VALUE),
+                new Edge("A", "B", 1)
+        );
+        request.setNodes(List.of("S", "T", "A", "B", "X"));
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(5, result.getCost());
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(-1).equals(step.getDistances().get("X"))));
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(Integer.MAX_VALUE).equals(step.getDistances().get("A"))));
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(Integer.MAX_VALUE).equals(step.getDistances().get("B"))));
+    }
+
+    @Test
+    void floydWarshallAnimationClampsNegativeDistance() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "T", 5),
+                new Edge("S", "A", Integer.MIN_VALUE),
+                new Edge("A", "B", -1),
+                new Edge("S", "C", -1)
+        );
+        request.setNodes(List.of("S", "T", "A", "B", "C", "X"));
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals(5, result.getCost());
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(Integer.MIN_VALUE).equals(step.getDistances().get("B"))));
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(-1).equals(step.getDistances().get("C"))));
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(-1).equals(step.getDistances().get("X"))));
+    }
+
+    @Test
+    void floydWarshallUnreachableDestinationUsesLongSentinel() {
+        GraphRequest request = request("FLOYD_WARSHALL", "S", "T");
+
+        RouteResult result = routingService.route(request);
+
+        assertFalse(result.isFound());
+        assertEquals(List.of(), result.getPath());
+        assertEquals("No route available between S and T.", result.getMessage());
+    }
+
+    @Test
+    void floydWarshallCompareAllContainsControlledRangeFailure() {
+        GraphRequest request = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE - 1),
+                new Edge("A", "B", 2),
+                new Edge("B", "T", 1)
+        );
+
+        List<RouteResult> results = assertDoesNotThrow(() -> routingService.compareAll(request));
+
+        assertEquals(RoutingService.ALGORITHMS.size(), results.size());
+        RouteResult floydWarshall = results.stream()
+                .filter(result -> "FLOYD_WARSHALL".equals(result.getAlgorithm()))
+                .findFirst()
+                .orElseThrow();
+        assertRouteRangeFailure("FLOYD_WARSHALL", floydWarshall);
+    }
+
+    @Test
+    void floydWarshallOverflowAndCycleRequestsTerminateWithinTimeout() {
+        GraphRequest overflow = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "A", Integer.MAX_VALUE - 1),
+                new Edge("A", "B", 2),
+                new Edge("B", "T", 1)
+        );
+        GraphRequest negativeCycle = request(
+                "FLOYD_WARSHALL",
+                "S",
+                "T",
+                new Edge("S", "A", 0),
+                new Edge("A", "B", Integer.MIN_VALUE),
+                new Edge("B", "A", Integer.MIN_VALUE),
+                new Edge("A", "T", 1)
+        );
+
+        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
+            assertDoesNotThrow(() -> routingService.route(overflow));
+            assertDoesNotThrow(() -> routingService.route(negativeCycle));
+        });
+    }
+
+    @Test
+    void reconstructFloydPathSafelyHandlesValidAndInvalidChains() throws Exception {
+        List<String> nodes = List.of("S", "A", "T");
+        int[][] valid = {
+                {-1, -1, 1},
+                {-1, -1, 2},
+                {-1, -1, -1}
+        };
+        int[][] repeated = {
+                {-1, -1, 1},
+                {-1, -1, 0},
+                {-1, -1, -1}
+        };
+        int[][] invalidIndex = {
+                {-1, -1, 3},
+                {-1, -1, -1},
+                {-1, -1, -1}
+        };
+        int[][] terminated = {
+                {-1, -1, -1},
+                {-1, -1, -1},
+                {-1, -1, -1}
+        };
+
+        assertEquals(List.of("S", "A", "T"), reconstructFloydPathSafely(0, 2, nodes, valid));
+        assertEquals(List.of("S"), reconstructFloydPathSafely(0, 0, nodes, terminated));
+        assertNull(reconstructFloydPathSafely(0, 2, nodes, repeated));
+        assertNull(reconstructFloydPathSafely(0, 2, nodes, invalidIndex));
+        assertNull(reconstructFloydPathSafely(0, 2, nodes, terminated));
+        assertNull(reconstructFloydPathSafely(-1, 2, nodes, valid));
+        assertNull(reconstructFloydPathSafely(0, 3, nodes, valid));
+    }
+
+    @Test
     void allAlgorithmsRejectActiveOutOfRangeEdge() {
         assertAllAlgorithmsRangeFail(
                 new Edge("S", "T", 5),
@@ -926,6 +1265,24 @@ class RoutingServiceTests {
         method.setAccessible(true);
         return (List<String>) method.invoke(
                 routingService, source, destination, previous, nodes);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<String> reconstructFloydPathSafely(
+            int source,
+            int target,
+            List<String> nodes,
+            int[][] next) throws ReflectiveOperationException {
+
+        Method method = RoutingService.class.getDeclaredMethod(
+                "reconstructFloydPathSafely",
+                int.class,
+                int.class,
+                List.class,
+                int[][].class
+        );
+        method.setAccessible(true);
+        return (List<String>) method.invoke(routingService, source, target, nodes, next);
     }
 
     private void assertAllAlgorithmsRangeFail(Edge... edges) {
