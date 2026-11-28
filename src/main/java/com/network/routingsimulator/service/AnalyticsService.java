@@ -68,7 +68,7 @@ public class AnalyticsService {
         if (nodeCount < 2 || edgeCount == 0) {
             density = 0;
         } else if (request.isDirected()) {
-            density = (double) edgeCount / (nodeCount * (nodeCount - 1));
+            density = computeDirectedDensity(edgeCount, nodeCount);
         } else {
             density = (2.0 * edgeCount) / (nodeCount * (nodeCount - 1.0));
         }
@@ -135,5 +135,9 @@ public class AnalyticsService {
         result.put("utilization", Math.round(utilization));
 
         return result;
+    }
+
+    static double computeDirectedDensity(int edgeCount, int nodeCount) {
+        return (double) edgeCount / ((double) nodeCount * (nodeCount - 1));
     }
 }

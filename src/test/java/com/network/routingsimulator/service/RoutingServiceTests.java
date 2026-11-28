@@ -15,6 +15,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -351,7 +352,7 @@ class RoutingServiceTests {
     void bfsAnimationSentinelAndClamping() {
         GraphRequest request = request("BFS", "S", "T",
                 new Edge("S", "A", Integer.MAX_VALUE));
-        request.setNodes(List.of("S", "A", "X"));
+        request.setNodes(List.of("S", "A", "T", "X"));
         RouteResult result = routingService.route(request);
         assertTrue(result.getAnimation().stream()
                 .anyMatch(step -> Integer.valueOf(-1).equals(step.getDistances().get("X"))));
@@ -1371,6 +1372,79 @@ class RoutingServiceTests {
             request.setUseTraffic(true);
             assertRangeFailure(algorithm, routingService.route(request));
         }
+    }
+
+    @Test
+    void routeMetricsLargeLatencyAccumulatesCorrectly() {
+        Edge first = new Edge("S", "A", 1);
+        first.setLatency(Integer.MAX_VALUE);
+        Edge second = new Edge("A", "T", 1);
+        second.setLatency(Integer.MAX_VALUE);
+        GraphRequest request = request("DIJKSTRA", "S", "T", first, second);
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertEquals((long) Integer.MAX_VALUE * 2, result.getMetrics().get("totalLatencyMs"));
+    }
+
+    @Test
+    void sumUtilizationForHighLinkCountExceedsIntRange() {
+        long result = RoutingService.addUtilization(Integer.MAX_VALUE, 85);
+
+        assertEquals((long) Integer.MAX_VALUE + 85L, result);
+        assertTrue(result > Integer.MAX_VALUE);
+    }
+
+    @Test
+    void animationUnreachableNodeDistinguishedFromFiniteNegativeDistance() {
+        GraphRequest request = request(
+                "BELLMAN_FORD",
+                "S",
+                "T",
+                new Edge("S", "A", -1),
+                new Edge("A", "T", 1)
+        );
+        request.setDirected(true);
+        request.setNodes(List.of("S", "A", "T", "X"));
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        boolean distinguishingFrameExists = result.getAnimation().stream()
+                .anyMatch(step -> Integer.valueOf(-1).equals(step.getDistances().get("A"))
+                        && step.getUnreachableNodes() != null
+                        && !step.getUnreachableNodes().contains("A")
+                        && step.getUnreachableNodes().contains("X"));
+        assertTrue(distinguishingFrameExists);
+    }
+
+    @Test
+    void animationStepsContainAllRequiredFields() {
+        GraphRequest request = request(
+                "DIJKSTRA",
+                "S",
+                "T",
+                new Edge("S", "A", 1),
+                new Edge("A", "T", 2)
+        );
+        request.setNodes(List.of("S", "A", "T", "X"));
+
+        RouteResult result = routingService.route(request);
+
+        assertTrue(result.isFound());
+        assertFalse(result.getAnimation().isEmpty());
+        for (RouteResult.AnimationStep step : result.getAnimation()) {
+            assertNotNull(step.getDistances());
+            assertNotNull(step.getVisited());
+            assertNotNull(step.getFrontier());
+            assertNotNull(step.getRelaxedEdges());
+            assertNotNull(step.getUnreachableNodes());
+            assertNotNull(step.getMessage());
+            assertTrue(step.getStepNumber() > 0);
+        }
+        assertTrue(result.getAnimation().stream()
+                .anyMatch(step -> step.getUnreachableNodes().contains("X")));
     }
 
     private void assertAllAlgorithmsFindDirectRoute(

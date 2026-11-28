@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AnalyticsServiceTests {
 
@@ -63,6 +64,14 @@ class AnalyticsServiceTests {
         Map<String, Object> result = analyticsService.analyze(request);
 
         assertEquals(10.0, result.get("averageEffectiveCost"));
+    }
+
+    @Test
+    void computeDirectedDensityLargeNodeCountIsPositive() {
+        double density = AnalyticsService.computeDirectedDensity(1, 46342);
+
+        assertTrue(density > 0.0);
+        assertTrue(density < 1.0);
     }
 
     private GraphRequest request(boolean useTraffic, Edge... edges) {

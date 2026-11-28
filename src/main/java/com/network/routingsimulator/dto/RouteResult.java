@@ -36,6 +36,7 @@ public class RouteResult {
         private List<String> frontier;
         private List<String> relaxedEdges; // "A->C"
         private Map<String, Integer> distances;
+        private List<String> unreachableNodes;
         private String message;
 
         public int getStepNumber() {
@@ -92,6 +93,14 @@ public class RouteResult {
 
         public void setMessage(String message) {
             this.message = message;
+        }
+
+        public List<String> getUnreachableNodes() {
+            return unreachableNodes;
+        }
+
+        public void setUnreachableNodes(List<String> unreachableNodes) {
+            this.unreachableNodes = unreachableNodes;
         }
     }
 

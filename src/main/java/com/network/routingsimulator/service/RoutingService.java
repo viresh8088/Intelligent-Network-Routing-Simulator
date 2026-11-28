@@ -91,9 +91,9 @@ public class RoutingService {
      */
     public Map<String, Object> routeMetrics(List<String> path, GraphRequest request) {
 
-        int latency = 0;
+        long latency = 0L;
         int bottleneck = Integer.MAX_VALUE;
-        int utilizationSum = 0;
+        long utilizationSum = 0L;
         int links = 0;
         boolean high = false;
         boolean medium = false;
@@ -109,7 +109,7 @@ public class RoutingService {
             links++;
             latency += Math.max(edge.getLatency(), 0);
             bottleneck = Math.min(bottleneck, Math.max(edge.getCapacity(), 0));
-            utilizationSum += utilizationOf(edge);
+            utilizationSum = addUtilization(utilizationSum, utilizationOf(edge));
 
             String level = edge.getTrafficLevel() == null ? "LOW" : edge.getTrafficLevel().toUpperCase();
             if ("HIGH".equals(level)) high = true;
@@ -133,6 +133,10 @@ public class RoutingService {
             case "MEDIUM" -> 55;
             default -> 15;
         };
+    }
+
+    static long addUtilization(long currentSum, int utilization) {
+        return currentSum + utilization;
     }
 
     /**
@@ -537,8 +541,17 @@ public class RoutingService {
         step.setRelaxedEdges(relaxed);
 
         Map<String, Integer> snapshot = new LinkedHashMap<>();
-        distance.forEach((k, v) -> snapshot.put(k, v >= Integer.MAX_VALUE ? -1 : v));
+        List<String> unreachable = new ArrayList<>();
+        distance.forEach((k, v) -> {
+            if (v >= Integer.MAX_VALUE) {
+                unreachable.add(k);
+                snapshot.put(k, -1);
+            } else {
+                snapshot.put(k, v);
+            }
+        });
         step.setDistances(snapshot);
+        step.setUnreachableNodes(unreachable);
 
         step.setMessage(message);
         return step;
@@ -560,8 +573,15 @@ public class RoutingService {
         step.setRelaxedEdges(relaxed);
 
         Map<String, Integer> snapshot = new LinkedHashMap<>();
-        distance.forEach((k, v) -> snapshot.put(k, toAnimationDistance(v)));
+        List<String> unreachable = new ArrayList<>();
+        distance.forEach((k, v) -> {
+            if (v == Long.MAX_VALUE) {
+                unreachable.add(k);
+            }
+            snapshot.put(k, toAnimationDistance(v));
+        });
         step.setDistances(snapshot);
+        step.setUnreachableNodes(unreachable);
 
         step.setMessage(message);
         return step;
@@ -577,14 +597,6 @@ public class RoutingService {
 
         Map<String, List<Edge>> graph = buildAdjacency(request);
         Set<String> nodes = collectNodes(request);
-+        // Ensure source and destination are present even if request.setNodes omitted them
-+        if (request.getSource() != null) {
-+            nodes.add(request.getSource());
-+        }
-+        if (request.getDestination() != null) {
-+            nodes.add(request.getDestination());
-+        }
-
 
         if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
             result.setMessage("Source or destination node is unavailable.");
@@ -669,14 +681,6 @@ public class RoutingService {
 
         Map<String, List<Edge>> graph = buildAdjacency(request);
         Set<String> nodes = collectNodes(request);
-+        // Ensure source and destination are present even if request.setNodes omitted them
-+        if (request.getSource() != null) {
-+            nodes.add(request.getSource());
-+        }
-+        if (request.getDestination() != null) {
-+            nodes.add(request.getDestination());
-+        }
-
 
         if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
             result.setMessage("Source or destination node is unavailable.");
@@ -783,14 +787,6 @@ public class RoutingService {
 
         Map<String, List<Edge>> graph = buildAdjacency(request);
         Set<String> nodes = collectNodes(request);
-+        // Ensure source and destination are present even if request.setNodes omitted them
-+        if (request.getSource() != null) {
-+            nodes.add(request.getSource());
-+        }
-+        if (request.getDestination() != null) {
-+            nodes.add(request.getDestination());
-+        }
-
 
         if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
             result.setMessage("Source or destination node is unavailable.");
@@ -877,14 +873,6 @@ public class RoutingService {
 
         Map<String, List<Edge>> graph = buildAdjacency(request);
         Set<String> nodes = collectNodes(request);
-+        // Ensure source and destination are present even if request.setNodes omitted them
-+        if (request.getSource() != null) {
-+            nodes.add(request.getSource());
-+        }
-+        if (request.getDestination() != null) {
-+            nodes.add(request.getDestination());
-+        }
-
 
         if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
             result.setMessage("Source or destination node is unavailable.");
