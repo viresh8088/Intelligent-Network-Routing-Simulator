@@ -8,7 +8,7 @@
     <meta name="viewport"
           content="width=device-width, initial-scale=1.0">
 
-    <title>Network Routing Simulator</title>
+    <title>NetOps Console · Network Routing Simulator</title>
 
     <link rel="preconnect"
           href="https://fonts.googleapis.com">
@@ -29,7 +29,7 @@
 </head>
 
 
-<body>
+<body class="dark">
 
 
 <!-- =========================================================
@@ -40,7 +40,9 @@
 
     <button
         class="menu-button"
-        id="menuBtn">
+        id="menuBtn"
+        aria-label="Toggle navigation"
+        title="Collapse navigation">
 
         <i class="fa-solid fa-bars"></i>
 
@@ -50,35 +52,35 @@
     <div class="brand">
 
         <div class="brand-icon">
-            <i class="fa-solid fa-route"></i>
+            <i class="fa-solid fa-network-wired"></i>
         </div>
 
         <div>
 
             <strong>
-                Network Routing Simulator
+                NetOps <span>Console</span>
             </strong>
 
-            <span>
-                Network Analysis Platform
+            <span class="brand-subtitle">
+                Intelligent Network Routing Simulator
             </span>
 
         </div>
 
     </div>
 
+    <div class="topbar-context">
+        <span>WORKSPACE</span>
+        <strong id="topbarPageTitle">Overview</strong>
+    </div>
+
 
     <div class="topbar-right">
 
-        <button
-            class="theme-toggle"
-            id="themeToggle"
-            onclick="toggleTheme()"
-            title="Toggle dark mode">
-
-            <i class="fa-solid fa-moon"></i>
-
-        </button>
+        <div class="session-clock" title="Local session time">
+            <i class="fa-regular fa-clock"></i>
+            <span id="systemClock">--:--:--</span>
+        </div>
 
         <div class="system-status" id="systemStatus">
 
@@ -87,6 +89,26 @@
             <span id="systemStatusText">Network Healthy</span>
 
         </div>
+
+        <button
+            class="theme-toggle"
+            id="themeToggle"
+            onclick="toggleTheme()"
+            title="Switch to light mode">
+
+            <i class="fa-solid fa-sun"></i>
+
+        </button>
+
+        <button
+            class="topbar-action"
+            onclick="exportReport()"
+            title="Export network report">
+
+            <i class="fa-solid fa-file-arrow-down"></i>
+            <span>Export report</span>
+
+        </button>
 
     </div>
 
@@ -110,167 +132,84 @@
         id="sidebar">
 
 
-        <div class="sidebar-heading">
-            MAIN MENU
-        </div>
+        <nav class="navigation" aria-label="Primary navigation">
 
+            <div class="nav-section-label">OPERATIONS</div>
 
-        <nav class="navigation">
-
-
-            <button
-                class="nav-item active"
-                data-page="dashboard"
-                onclick="showPage('dashboard')">
-
-                <i class="fa-solid fa-house"></i>
-
-                <span>
-                    Dashboard
-                </span>
-
+            <button class="nav-item active" data-page="dashboard" onclick="showPage('dashboard')" title="Overview">
+                <i class="fa-solid fa-gauge-high"></i>
+                <span>Overview</span>
             </button>
 
-
-            <button
-                class="nav-item"
-                data-page="add-edge"
-                onclick="showPage('add-edge')">
-
-                <i class="fa-solid fa-circle-plus"></i>
-
-                <span>
-                    Add Node / Edge
-                </span>
-
+            <button class="nav-item" data-page="add-edge" onclick="showPage('add-edge')" title="Network Builder">
+                <i class="fa-solid fa-circle-nodes"></i>
+                <span>Network Builder</span>
             </button>
 
-
-            <button
-                class="nav-item"
-                data-page="graph"
-                onclick="showPage('graph')">
-
+            <button class="nav-item" data-page="graph" onclick="showPage('graph')" title="Network Topology">
                 <i class="fa-solid fa-diagram-project"></i>
-
-                <span>
-                    View Graph
-                </span>
-
+                <span>Network Topology</span>
             </button>
 
-
-            <button
-                class="nav-item"
-                data-page="shortest-path"
-                onclick="showPage('shortest-path')">
-
-                <i class="fa-solid fa-route"></i>
-
-                <span>
-                    Find Shortest Path
-                </span>
-
-            </button>
-
-
-            <button
-                class="nav-item"
-                data-page="traffic"
-                onclick="showPage('traffic')">
-
+            <button class="nav-item" data-page="traffic" onclick="showPage('traffic')" title="Traffic Simulation">
                 <i class="fa-solid fa-traffic-light"></i>
-
-                <span>
-                    Traffic Simulation
-                </span>
-
+                <span>Traffic Simulation</span>
             </button>
 
-
-            <button
-                class="nav-item"
-                data-page="failure"
-                onclick="showPage('failure')">
-
-                <i class="fa-solid fa-triangle-exclamation"></i>
-
-                <span>
-                    Failure &amp; Rerouting
-                </span>
-
+            <button class="nav-item" data-page="failure" onclick="showPage('failure')" title="Network Monitoring">
+                <i class="fa-solid fa-heart-pulse"></i>
+                <span>Network Monitoring</span>
+                <span class="nav-count hidden" id="navAlertCount">0</span>
             </button>
 
+            <div class="nav-section-label">INTELLIGENCE</div>
 
-            <button
-                class="nav-item"
-                data-page="autopilot"
-                onclick="showPage('autopilot')">
+            <button class="nav-item" data-page="shortest-path" onclick="showPage('shortest-path')" title="Routing Algorithms">
+                <i class="fa-solid fa-route"></i>
+                <span>Routing Algorithms</span>
+            </button>
 
+            <button class="nav-item" data-page="shortest-path" data-section="compareCard" onclick="showRoutingSection('compareCard')" title="Route Comparison">
+                <i class="fa-solid fa-scale-balanced"></i>
+                <span>Route Comparison</span>
+            </button>
+
+            <button class="nav-item" data-page="shortest-path" data-section="yenCard" onclick="showRoutingSection('yenCard')" title="K-Shortest Paths">
+                <i class="fa-solid fa-list-ol"></i>
+                <span>K-Shortest Paths</span>
+            </button>
+
+            <button class="nav-item" data-page="autopilot" onclick="showPage('autopilot')" title="Autopilot">
                 <i class="fa-solid fa-satellite-dish"></i>
-
-                <span>
-                    Autopilot &amp; Scenarios
-                </span>
-
+                <span>Autopilot</span>
             </button>
 
-
-            <button
-                class="nav-item"
-                data-page="analytics"
-                onclick="showPage('analytics')">
-
+            <button class="nav-item" data-page="analytics" onclick="showPage('analytics')" title="Analytics">
                 <i class="fa-solid fa-chart-line"></i>
-
-                <span>
-                    Analytics
-                </span>
-
+                <span>Analytics</span>
             </button>
 
+            <div class="nav-section-label">WORKSPACE</div>
 
-            <button
-                class="nav-item"
-                data-page="history"
-                onclick="showPage('history')">
-
+            <button class="nav-item" data-page="history" onclick="showPage('history')" title="Routing History">
                 <i class="fa-solid fa-clock-rotate-left"></i>
-
-                <span>
-                    Routing History
-                </span>
-
+                <span>Routing History</span>
             </button>
 
-
-            <button
-                class="nav-item"
-                data-page="saved"
-                onclick="showPage('saved')">
-
+            <button class="nav-item" data-page="saved" onclick="showPage('saved')" title="Saved Graphs">
                 <i class="fa-solid fa-folder-open"></i>
-
-                <span>
-                    Saved Graphs
-                </span>
-
+                <span>Saved Graphs</span>
             </button>
 
+            <button class="nav-item" data-page="settings" onclick="showPage('settings')" title="Settings">
+                <i class="fa-solid fa-sliders"></i>
+                <span>Settings</span>
+            </button>
 
-            <button
-                class="nav-item"
-                data-page="about"
-                onclick="showPage('about')">
-
+            <button class="nav-item" data-page="about" onclick="showPage('about')" title="About">
                 <i class="fa-solid fa-circle-info"></i>
-
-                <span>
-                    About
-                </span>
-
+                <span>About</span>
             </button>
-
 
         </nav>
 
@@ -280,37 +219,38 @@
             <div class="algorithm-card">
 
                 <div class="algorithm-icon">
-
                     <i class="fa-solid fa-bolt"></i>
-
                 </div>
 
                 <div class="algorithm-select">
-
-                    <span class="algorithm-label">Routing Engine</span>
-
-                    <select id="globalAlgorithm" onchange="onAlgorithmChange()">
-
+                    <span class="algorithm-label">Routing engine</span>
+                    <select id="globalAlgorithm" onchange="onAlgorithmChange()" aria-label="Global routing algorithm">
                         <option value="DIJKSTRA">Dijkstra</option>
-
                         <option value="BFS">BFS</option>
-
                         <option value="BELLMAN_FORD">Bellman-Ford</option>
-
                         <option value="A_STAR">A*</option>
-
                         <option value="FLOYD_WARSHALL">Floyd-Warshall</option>
-
                     </select>
-
                 </div>
 
+            </div>
+
+            <div class="engine-status">
+                <span class="engine-dot"></span>
+                <span>Routing engine ready</span>
+            </div>
+
+            <div class="sidebar-saved">
+                <i class="fa-solid fa-database"></i>
+                <span><strong id="savedGraphCount">0</strong> saved networks</span>
             </div>
 
         </div>
 
 
     </aside>
+
+    <div class="sidebar-backdrop" id="sidebarBackdrop" onclick="closeSidebar()"></div>
 
 
 
@@ -330,154 +270,79 @@
             id="dashboard">
 
 
-            <div class="page-header">
-
+            <div class="page-header dashboard-header">
                 <div>
-
-                    <span class="eyebrow">
-                        NETWORK MANAGEMENT
-                    </span>
-
-                    <h1>
-                        Dashboard
-                    </h1>
-
-                    <p>
-                        Build, visualize and analyze your routing network.
-                    </p>
-
+                    <span class="eyebrow">NETWORK OPERATIONS CENTER</span>
+                    <h1>Network Overview</h1>
+                    <p>Topology, routing intelligence and network health in one operational console.</p>
                 </div>
-
-
-                <button
-                    class="btn primary"
-                    onclick="showPage('add-edge')">
-
-                    <i class="fa-solid fa-plus"></i>
-
-                    Add Network Edge
-
-                </button>
-
+                <div class="page-actions">
+                    <span class="health-pill" id="dashboardHealthBadge">
+                        <i class="fa-solid fa-circle-check"></i>
+                        <span>Network healthy</span>
+                    </span>
+                    <button class="btn primary" onclick="showPage('shortest-path')">
+                        <i class="fa-solid fa-route"></i>
+                        Run route
+                    </button>
+                </div>
             </div>
 
 
 
             <!-- ================= STATISTICS ================= -->
 
-            <div class="stats-grid">
+            <div class="stats-grid dashboard-stats">
 
-
-                <div class="stat-card">
-
-                    <div class="stat-icon blue">
-
-                        <i class="fa-solid fa-circle-nodes"></i>
-
+                <article class="stat-card kpi-card">
+                    <div class="stat-icon blue"><i class="fa-solid fa-circle-nodes"></i></div>
+                    <div class="kpi-content">
+                        <span>Total nodes</span>
+                        <strong id="nodeCount">4</strong>
+                        <small id="nodeStatDetail">4 online</small>
                     </div>
+                    <span class="kpi-corner"><i class="fa-solid fa-arrow-trend-up"></i></span>
+                </article>
 
-                    <div>
-
-                        <span>
-                            Total Nodes
-                        </span>
-
-                        <strong id="nodeCount">
-                            4
-                        </strong>
-
-                        <small>
-                            Active network nodes
-                        </small>
-
+                <article class="stat-card kpi-card">
+                    <div class="stat-icon cyan"><i class="fa-solid fa-link"></i></div>
+                    <div class="kpi-content">
+                        <span>Active links</span>
+                        <strong id="activeLinkCount">5</strong>
+                        <small id="activeLinkDetail">0 offline</small>
                     </div>
+                    <span class="kpi-corner"><i class="fa-solid fa-arrow-trend-up"></i></span>
+                </article>
 
-                </div>
-
-
-
-                <div class="stat-card">
-
-                    <div class="stat-icon purple">
-
-                        <i class="fa-solid fa-share-nodes"></i>
-
+                <article class="stat-card kpi-card health-kpi">
+                    <div class="stat-icon green"><i class="fa-solid fa-heart-pulse"></i></div>
+                    <div class="kpi-content">
+                        <span>Network health</span>
+                        <strong id="dashboardHealthScore">100%</strong>
+                        <small id="dashboardHealthLabel">Healthy</small>
                     </div>
+                    <span class="kpi-corner"><i class="fa-solid fa-shield-heart"></i></span>
+                </article>
 
-                    <div>
-
-                        <span>
-                            Total Edges
-                        </span>
-
-                        <strong id="edgeCount">
-                            5
-                        </strong>
-
-                        <small>
-                            Network connections
-                        </small>
-
+                <article class="stat-card kpi-card">
+                    <div class="stat-icon amber"><i class="fa-solid fa-gauge-high"></i></div>
+                    <div class="kpi-content">
+                        <span>Current traffic</span>
+                        <strong id="trafficLoadValue">15%</strong>
+                        <small>Average link utilization</small>
                     </div>
+                    <span class="kpi-corner"><i class="fa-solid fa-wave-square"></i></span>
+                </article>
 
-                </div>
-
-
-
-                <div class="stat-card">
-
-                    <div class="stat-icon green">
-
-                        <i class="fa-solid fa-route"></i>
-
+                <article class="stat-card kpi-card">
+                    <div class="stat-icon purple"><i class="fa-solid fa-route"></i></div>
+                    <div class="kpi-content">
+                        <span>Routes calculated</span>
+                        <strong id="pathCount">0</strong>
+                        <small>Current session</small>
                     </div>
-
-                    <div>
-
-                        <span>
-                            Paths Calculated
-                        </span>
-
-                        <strong id="pathCount">
-                            0
-                        </strong>
-
-                        <small>
-                            Dijkstra calculations
-                        </small>
-
-                    </div>
-
-                </div>
-
-
-
-                <div class="stat-card">
-
-                    <div class="stat-icon orange">
-
-                        <i class="fa-solid fa-database"></i>
-
-                    </div>
-
-                    <div>
-
-                        <span>
-                            Saved Graphs
-                        </span>
-
-                        <strong>
-                            0
-                        </strong>
-
-                        <small>
-                            Database storage
-                        </small>
-
-                    </div>
-
-                </div>
-
+                    <span class="kpi-corner"><i class="fa-solid fa-bolt"></i></span>
+                </article>
 
             </div>
 
@@ -488,144 +353,91 @@
             <div class="dashboard-layout">
 
 
-                <div class="card">
-
+                <div class="card topology-card">
                     <div class="card-header">
-
                         <div>
-
-                            <h2>
-                                Network Overview
-                            </h2>
-
-                            <p>
-                                Current network topology
-                            </p>
-
+                            <div class="title-with-status">
+                                <h2>Live Network Topology</h2>
+                                <span class="live-tag"><span></span> LIVE</span>
+                            </div>
+                            <p>Interactive view of nodes, links and route states.</p>
                         </div>
-
-
-                        <button
-                            class="btn secondary small"
-                            onclick="showPage('graph')">
-
-                            View Full Graph
-
+                        <button class="icon-button" onclick="showPage('graph')" title="Expand topology" aria-label="Expand topology">
+                            <i class="fa-solid fa-expand"></i>
                         </button>
-
                     </div>
-
 
                     <div class="graph-preview">
-
-                        <svg
-                            id="dashboardGraph"
-                            viewBox="0 0 700 380">
-                        </svg>
-
+                        <svg id="dashboardGraph" viewBox="0 0 700 380" role="img" aria-label="Live network topology"></svg>
+                        <div class="graph-corner-label">
+                            <i class="fa-solid fa-network-wired"></i>
+                            <span id="topologyMode">Directed network</span>
+                        </div>
                     </div>
 
+                    <div class="topology-footer">
+                        <div class="graph-legend">
+                            <span><i class="legend-node healthy"></i> Healthy</span>
+                            <span><i class="legend-node selected"></i> Route</span>
+                            <span><i class="legend-line busy"></i> Congested</span>
+                            <span><i class="legend-node failed"></i> Failed</span>
+                        </div>
+                        <span id="topologySummary">4 nodes · 5 active links</span>
+                    </div>
                 </div>
 
 
 
-                <div class="card activity-card">
+                <div class="card routing-quick-card">
 
                     <div class="card-header">
-
                         <div>
-
-                            <h2>
-                                Quick Actions
-                            </h2>
-
-                            <p>
-                                Manage your network
-                            </p>
-
+                            <span class="panel-kicker">QUICK CALCULATE</span>
+                            <h2>Route Console</h2>
+                            <p>Choose a corridor and calculate its best path.</p>
                         </div>
-
+                        <div class="panel-icon"><i class="fa-solid fa-route"></i></div>
                     </div>
 
 
-                    <button
-                        class="quick-action"
-                        onclick="showPage('add-edge')">
+                    <div class="form-group">
+                        <label for="dashboardSource">Source node</label>
+                        <select id="dashboardSource" aria-label="Dashboard source node"></select>
+                    </div>
 
-                        <span class="quick-icon purple-bg">
 
-                            <i class="fa-solid fa-circle-plus"></i>
+                    <div class="route-arrow"><i class="fa-solid fa-arrow-down"></i></div>
 
-                        </span>
+                    <div class="form-group">
+                        <label for="dashboardDestination">Destination node</label>
+                        <select id="dashboardDestination" aria-label="Dashboard destination node"></select>
+                    </div>
 
-                        <span>
 
-                            <strong>
-                                Add Node / Edge
-                            </strong>
+                    <div class="form-group">
+                        <label for="dashboardAlgorithm">Algorithm</label>
+                        <select id="dashboardAlgorithm" aria-label="Dashboard routing algorithm">
+                            <option value="DIJKSTRA">Dijkstra</option>
+                            <option value="BFS">Breadth-First Search</option>
+                            <option value="BELLMAN_FORD">Bellman-Ford</option>
+                            <option value="A_STAR">A* Search</option>
+                            <option value="FLOYD_WARSHALL">Floyd-Warshall</option>
+                        </select>
+                    </div>
 
-                            <small>
-                                Build your network
-                            </small>
+                    <label class="switch dashboard-switch">
+                        <input type="checkbox" id="dashboardTrafficToggle" onchange="toggleDashboardTraffic(this.checked)">
+                        <span class="slider"></span>
+                        <span class="switch-label">Traffic-aware routing</span>
+                    </label>
 
-                        </span>
-
-                        <i class="fa-solid fa-chevron-right"></i>
-
+                    <button class="btn primary full" id="dashboardRunRouteBtn" onclick="runDashboardRoute()">
+                        <i class="fa-solid fa-play"></i>
+                        Calculate route
                     </button>
-
-
-                    <button
-                        class="quick-action"
-                        onclick="showPage('graph')">
-
-                        <span class="quick-icon blue-bg">
-
-                            <i class="fa-solid fa-diagram-project"></i>
-
-                        </span>
-
-                        <span>
-
-                            <strong>
-                                View Graph
-                            </strong>
-
-                            <small>
-                                Visualize connections
-                            </small>
-
-                        </span>
-
-                        <i class="fa-solid fa-chevron-right"></i>
-
-                    </button>
-
-
-                    <button
-                        class="quick-action"
-                        onclick="showPage('shortest-path')">
-
-                        <span class="quick-icon green-bg">
-
-                            <i class="fa-solid fa-route"></i>
-
-                        </span>
-
-                        <span>
-
-                            <strong>
-                                Find Shortest Path
-                            </strong>
-
-                            <small>
-                                Run Dijkstra algorithm
-                            </small>
-
-                        </span>
-
-                        <i class="fa-solid fa-chevron-right"></i>
-
+                    <button class="btn secondary full" onclick="showPage('shortest-path')">
+                        <i class="fa-solid fa-sliders"></i>
+                        Advanced routing
                     </button>
 
 
@@ -633,9 +445,52 @@
 
             </div>
 
+            <div class="dashboard-secondary-grid">
+
+                <article class="card pulse-card">
+                    <div class="card-header">
+                        <div>
+                            <span class="panel-kicker">REAL-TIME HEALTH</span>
+                            <h2>Network Pulse</h2>
+                        </div>
+                        <button class="icon-button" onclick="showPage('analytics')" title="Open analytics" aria-label="Open analytics">
+                            <i class="fa-solid fa-arrow-up-right-from-square"></i>
+                        </button>
+                    </div>
+                    <div id="dashboardHealthBody" class="pulse-body"></div>
+                </article>
+
+                <article class="card activity-card">
+                    <div class="card-header">
+                        <div>
+                            <span class="panel-kicker">SESSION ACTIVITY</span>
+                            <h2>Recent Activity</h2>
+                        </div>
+                        <button class="icon-button" onclick="showPage('history')" title="Open routing history" aria-label="Open routing history">
+                            <i class="fa-solid fa-clock-rotate-left"></i>
+                        </button>
+                    </div>
+                    <div id="dashboardActivity" class="activity-list"></div>
+                </article>
+
+            </div>
+
+            <article class="card algorithm-fleet-card">
+                <div class="card-header">
+                    <div>
+                        <span class="panel-kicker">ROUTING INTELLIGENCE</span>
+                        <h2>Algorithm Fleet</h2>
+                        <p>Five single-path algorithms and Yen's loop-free alternative search.</p>
+                    </div>
+                    <button class="btn secondary small" onclick="showPage('shortest-path')">
+                        Open routing engine
+                        <i class="fa-solid fa-arrow-right"></i>
+                    </button>
+                </div>
+                <div id="algorithmCatalog" class="algorithm-catalog"></div>
+            </article>
 
         </section>
-
 
 
         <!-- =================================================
@@ -1054,13 +909,8 @@
                         VISUALIZATION
                     </span>
 
-                    <h1>
-                        Network Graph
-                    </h1>
-
-                    <p>
-                        Visual representation of your network topology.
-                    </p>
+                    <h1>Network Topology</h1>
+                    <p>Inspect nodes, parallel links, congestion and failure states.</p>
 
                 </div>
 
@@ -1106,7 +956,17 @@
 
                         <span>
                             <i class="legend-line"></i>
-                            Edge
+                            Active link
+                        </span>
+
+                        <span>
+                            <i class="legend-line busy"></i>
+                            Congested
+                        </span>
+
+                        <span>
+                            <i class="legend-node failed"></i>
+                            Failed
                         </span>
 
                     </div>
@@ -1118,7 +978,9 @@
 
                     <svg
                         id="networkGraph"
-                        viewBox="0 0 1000 600">
+                        viewBox="0 0 1000 600"
+                        role="img"
+                        aria-label="Interactive network topology">
                     </svg>
 
                 </div>
@@ -1141,24 +1003,15 @@
 
 
             <div class="page-header">
-
                 <div>
-
-                    <span class="eyebrow">
-                        ROUTING ENGINE
-                    </span>
-
-                    <h1>
-                        Find Shortest Path
-                    </h1>
-
-                    <p>
-                        Calculate the minimum-cost route between two nodes.
-                    </p>
-
+                    <span class="eyebrow">ROUTING INTELLIGENCE</span>
+                    <h1>Routing Algorithms</h1>
+                    <p>Calculate, compare and animate routes across six routing strategies.</p>
                 </div>
-
+                <span class="engine-badge"><i class="fa-solid fa-bolt"></i> 6 algorithms available</span>
             </div>
+
+            <div id="routeAlgorithmCatalog" class="algorithm-catalog route-algorithm-catalog"></div>
 
 
 
@@ -1172,18 +1025,30 @@
 
                         <div>
 
-                            <h2>
-                                Route Selection
-                            </h2>
-
-                            <p>
-                                Select your source and destination.
-                            </p>
+                            <h2>Route Parameters</h2>
+                            <p>Configure the corridor, algorithm and cost model.</p>
 
                         </div>
 
                     </div>
 
+
+                    <div class="form-group">
+                        <label for="routeAlgorithm">Algorithm</label>
+                        <select id="routeAlgorithm" onchange="selectAlgorithm(this.value)" aria-label="Route algorithm">
+                            <option value="DIJKSTRA">Dijkstra</option>
+                            <option value="BFS">Breadth-First Search</option>
+                            <option value="BELLMAN_FORD">Bellman-Ford</option>
+                            <option value="A_STAR">A* Search</option>
+                            <option value="FLOYD_WARSHALL">Floyd-Warshall</option>
+                        </select>
+                    </div>
+
+                    <label class="switch route-traffic-switch">
+                        <input type="checkbox" id="routeTrafficToggle" onchange="toggleRouteTraffic(this.checked)">
+                        <span class="slider"></span>
+                        <span class="switch-label">Traffic-aware routing</span>
+                    </label>
 
                     <div class="form-group">
 
@@ -1216,15 +1081,14 @@
                     </div>
 
 
-                    <button
-                        class="btn primary full"
-                        onclick="findPath()"
-                        id="findPathBtn">
-
+                    <button class="btn primary full" onclick="findPath()" id="findPathBtn">
                         <i class="fa-solid fa-route"></i>
+                        Calculate optimal route
+                    </button>
 
-                        Find Shortest Path
-
+                    <button class="btn secondary full" onclick="resetRouteControls()">
+                        <i class="fa-solid fa-rotate-left"></i>
+                        Reset route controls
                     </button>
 
 
@@ -1284,12 +1148,30 @@
 
                     <button
                         class="btn secondary full"
+                        id="compareBtn"
                         onclick="compareAlgorithms()">
 
                         <i class="fa-solid fa-scale-balanced"></i>
 
                         Compare All Algorithms
 
+                    </button>
+
+
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="yenK">K-Shortest Paths (K)</label>
+                            <input type="number" id="yenK" min="1" max="100" value="3">
+                        </div>
+                    </div>
+
+                    <button
+                        class="btn secondary full"
+                        id="yenBtn"
+                        onclick="findYenPaths()">
+
+                        <i class="fa-solid fa-list-ol"></i>
+                        Find K Shortest Paths
                     </button>
 
 
@@ -1326,12 +1208,9 @@
                                 Shortest Path Result
                             </h2>
 
-                            <p>
-                                Your calculated route.
-                            </p>
-
+                            <p>Your calculated route and link-quality metrics.</p>
                         </div>
-
+                        <span class="badge" id="resultAlgorithmBadge">DIJKSTRA</span>
                     </div>
 
 
@@ -1404,7 +1283,7 @@
                     <div>
 
                         <h2>
-                            🧠 Route Decision
+                            <i class="fa-solid fa-brain"></i> Route Decision
                         </h2>
 
                         <p>
@@ -1450,13 +1329,12 @@
                             Algorithm Comparison
                         </h2>
 
-                        <p>
-                            Same route computed with every algorithm.
-                        </p>
-
+                        <p>Five single-path algorithms evaluated on the same network state.</p>
                     </div>
-
+                    <span class="badge">5 SINGLE-PATH</span>
                 </div>
+
+                <div id="compareSummary" class="comparison-summary"></div>
 
                 <div class="table-scroll">
 
@@ -1480,6 +1358,20 @@
                     </table>
 
                 </div>
+
+            </div>
+
+
+            <div class="card compare-card hidden" id="yenCard">
+
+                <div class="card-header">
+                    <div>
+                        <h2>Yen's K-Shortest Simple Paths</h2>
+                        <p id="yenSummary">Loop-free alternatives ordered by total cost.</p>
+                    </div>
+                </div>
+
+                <div id="yenResults" class="yen-list"></div>
 
             </div>
 
@@ -1629,20 +1521,35 @@
 
                 <div>
 
-                    <span class="eyebrow">
-                        FAULT TOLERANCE
-                    </span>
-
-                    <h1>
-                        Failure &amp; Rerouting
-                    </h1>
-
-                    <p>
-                        Disable a node or link and recalculate an alternate route.
-                    </p>
+                    <span class="eyebrow">FAULT TOLERANCE</span>
+                    <h1>Network Monitoring</h1>
+                    <p>Inject failures, inspect congestion and verify automatic rerouting.</p>
 
                 </div>
 
+            </div>
+
+            <div class="monitor-summary-grid">
+                <article class="monitor-kpi">
+                    <span class="stat-icon green"><i class="fa-solid fa-link"></i></span>
+                    <div><span>Healthy links</span><strong id="monitorHealthyLinks">5</strong></div>
+                </article>
+                <article class="monitor-kpi">
+                    <span class="stat-icon red"><i class="fa-solid fa-server"></i></span>
+                    <div><span>Failed nodes</span><strong id="monitorFailedNodes">0</strong></div>
+                </article>
+                <article class="monitor-kpi">
+                    <span class="stat-icon red"><i class="fa-solid fa-link-slash"></i></span>
+                    <div><span>Failed links</span><strong id="monitorFailedLinks">0</strong></div>
+                </article>
+                <article class="monitor-kpi">
+                    <span class="stat-icon amber"><i class="fa-solid fa-traffic-light"></i></span>
+                    <div><span>Congested links</span><strong id="monitorCongestedLinks">0</strong></div>
+                </article>
+                <article class="monitor-kpi">
+                    <span class="stat-icon cyan"><i class="fa-solid fa-arrows-rotate"></i></span>
+                    <div><span>Rerouting events</span><strong id="monitorRerouteEvents">0</strong></div>
+                </article>
             </div>
 
 
@@ -1782,7 +1689,7 @@
                     <div>
 
                         <h2>
-                            🧪 One-Click Demo Scenarios
+                            <i class="fa-solid fa-flask"></i> One-Click Demo Scenarios
                         </h2>
 
                         <p>
@@ -1807,7 +1714,7 @@
                     <div>
 
                         <h2>
-                            🔄 Automatic Dynamic Rerouting
+                            <i class="fa-solid fa-arrows-rotate"></i> Automatic Dynamic Rerouting
                         </h2>
 
                         <p>
@@ -1957,7 +1864,7 @@
 
                     </div>
 
-                    <div class="health-status-text" id="healthStatusText">🟢 Healthy</div>
+                    <div class="health-status-text healthy" id="healthStatusText"><i class="fa-solid fa-circle-check"></i> Healthy</div>
 
                     <div class="health-breakdown" id="healthBreakdown"></div>
 
@@ -1974,7 +1881,7 @@
 
                     <div>
 
-                        <h2>📈 Live Analytics</h2>
+                        <h2><i class="fa-solid fa-chart-line"></i> Live Analytics</h2>
 
                         <p>Network trend over the monitoring session.</p>
 
@@ -1985,13 +1892,24 @@
                 <div class="charts-grid">
 
                     <div class="chart-box">
-                        <h4>Traffic / Utilization</h4>
+                        <div class="chart-title"><h4>Network Utilization</h4><span>SESSION TREND</span></div>
                         <canvas id="chartTraffic" width="420" height="160"></canvas>
                     </div>
 
                     <div class="chart-box">
-                        <h4>Average Latency (ms)</h4>
+                        <div class="chart-title"><h4>Average Latency</h4><span>MILLISECONDS</span></div>
                         <canvas id="chartLatency" width="420" height="160"></canvas>
+                    </div>
+
+                    <div class="chart-box">
+                        <div class="chart-title"><h4>Network Health</h4><span>HEALTH SCORE</span></div>
+                        <canvas id="chartHealth" width="420" height="160"></canvas>
+                    </div>
+
+                    <div class="chart-box">
+                        <div class="chart-title"><h4>Algorithm Execution</h4><span>AVERAGE MS</span></div>
+                        <canvas id="chartAlgorithms" width="420" height="160"></canvas>
+                        <p class="chart-empty hidden" id="chartAlgorithmsEmpty">Run routes to populate execution-time comparisons.</p>
                     </div>
 
                 </div>
@@ -2210,6 +2128,64 @@
 
 
         <!-- =================================================
+             SETTINGS
+        ================================================== -->
+
+        <section class="page" id="settings">
+
+            <div class="page-header">
+                <div>
+                    <span class="eyebrow">WORKSPACE PREFERENCES</span>
+                    <h1>Settings</h1>
+                    <p>Control the console appearance and manage the current network session.</p>
+                </div>
+                <span class="engine-badge"><i class="fa-solid fa-shield-halved"></i> Local preferences</span>
+            </div>
+
+            <div class="settings-grid">
+
+                <article class="card settings-card">
+                    <div class="settings-icon"><i class="fa-solid fa-palette"></i></div>
+                    <h2>Appearance</h2>
+                    <p>Choose the visual theme used by this operations console.</p>
+                    <div class="setting-row">
+                        <div><strong>Color theme</strong><small id="settingsThemeLabel">Dark NOC theme</small></div>
+                        <button class="btn secondary small" id="settingsThemeToggle" onclick="toggleTheme()">Switch theme</button>
+                    </div>
+                </article>
+
+                <article class="card settings-card">
+                    <div class="settings-icon"><i class="fa-solid fa-route"></i></div>
+                    <h2>Routing Model</h2>
+                    <p>Review the active graph direction and traffic-cost configuration.</p>
+                    <div class="setting-row">
+                        <div><strong>Graph direction</strong><small id="settingsDirectedState">Directed</small></div>
+                        <button class="btn secondary small" onclick="showPage('add-edge')">Configure</button>
+                    </div>
+                    <div class="setting-row">
+                        <div><strong>Traffic-aware cost</strong><small id="settingsTrafficState">Disabled</small></div>
+                        <button class="btn secondary small" onclick="showPage('traffic')">Configure</button>
+                    </div>
+                </article>
+
+                <article class="card settings-card">
+                    <div class="settings-icon"><i class="fa-solid fa-database"></i></div>
+                    <h2>Workspace Data</h2>
+                    <p>Export the current network or reset the session to the sample topology.</p>
+                    <div class="settings-actions">
+                        <button class="btn secondary" onclick="exportNetwork()"><i class="fa-solid fa-download"></i> Export network</button>
+                        <button class="btn secondary" onclick="exportReport()"><i class="fa-solid fa-file-arrow-down"></i> Export report</button>
+                        <button class="btn secondary" onclick="document.getElementById('importFile').click()"><i class="fa-solid fa-upload"></i> Import network</button>
+                        <button class="btn danger" onclick="restoreDefaultNetwork()"><i class="fa-solid fa-rotate-left"></i> Restore sample network</button>
+                    </div>
+                </article>
+
+            </div>
+
+        </section>
+
+
+        <!-- =================================================
              ABOUT
         ================================================== -->
 
@@ -2247,7 +2223,7 @@
 
                     <div class="about-logo">
 
-                        <i class="fa-solid fa-route"></i>
+                        <i class="fa-solid fa-network-wired"></i>
 
                     </div>
 
@@ -2274,6 +2250,10 @@
                         <span>REST API</span>
 
                         <span>Dijkstra</span>
+                        <span>Bellman-Ford</span>
+                        <span>A*</span>
+                        <span>Floyd-Warshall</span>
+                        <span>Yen's K-Shortest</span>
 
                         <span>HTML</span>
 
@@ -2332,7 +2312,7 @@
 
                         <div>
                             <b>5</b>
-                            <span>Run Dijkstra</span>
+                            <span>Run Routing Algorithm</span>
                         </div>
 
                     </div>

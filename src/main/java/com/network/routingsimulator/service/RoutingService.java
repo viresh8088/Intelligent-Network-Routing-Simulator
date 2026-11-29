@@ -2,6 +2,7 @@ package com.network.routingsimulator.service;
 
 import com.network.routingsimulator.dto.GraphRequest;
 import com.network.routingsimulator.dto.RouteResult;
+import com.network.routingsimulator.dto.YenResult;
 import com.network.routingsimulator.model.Edge;
 import org.springframework.stereotype.Service;
 
@@ -21,21 +22,26 @@ public class RoutingService {
 
     private static final String ROUTE_COST_RANGE_MESSAGE =
             "Route cost is outside the supported integer range.";
+    private static final int MAX_YEN_K = 100;
 
     /* =====================================================
        PUBLIC API
     ===================================================== */
 
     public RouteResult route(GraphRequest request) {
+        return computeRoute(request).result();
+    }
+
+    RouteComputation computeRoute(GraphRequest request) {
 
         String algorithm = request.getAlgorithm() == null
                 ? "DIJKSTRA"
-                : request.getAlgorithm().toUpperCase();
+                : request.getAlgorithm().toUpperCase(Locale.ROOT);
 
         long start = System.nanoTime();
-        RouteResult result;
+        RouteComputation computation;
         try {
-            result = switch (algorithm) {
+            computation = switch (algorithm) {
                 case "BFS" -> bfs(request);
                 case "BELLMAN_FORD" -> bellmanFord(request);
                 case "A_STAR" -> aStar(request);
@@ -43,23 +49,24 @@ public class RoutingService {
                 default -> dijkstra(request);
             };
         } catch (EdgeCostRangeException ex) {
-            result = baseResult(request, algorithm);
-            result.setMessage(EDGE_COST_RANGE_MESSAGE);
+            computation = emptyComputation(baseResult(request, algorithm));
+            computation.result().setMessage(EDGE_COST_RANGE_MESSAGE);
         } catch (DistanceRangeException ex) {
-            result = baseResult(request, algorithm);
-            result.setMessage(ROUTE_COST_RANGE_MESSAGE);
+            computation = emptyComputation(baseResult(request, algorithm));
+            computation.result().setMessage(ROUTE_COST_RANGE_MESSAGE);
         }
         long elapsed = System.nanoTime() - start;
 
+        RouteResult result = computation.result();
         result.setExecutionTimeMs(Math.max(elapsed / 1_000_000.0, 0.01));
 
         if (result.isFound()) {
-            Map<String, Object> metrics = routeMetrics(result.getPath(), request);
+            Map<String, Object> metrics = routeMetricsExact(computation.selectedEdges(), request);
             result.setMetrics(metrics);
             result.setDecision(buildDecision(result, request, metrics));
         }
 
-        return result;
+        return computation;
     }
 
     /* =====================================================
@@ -91,6 +98,28 @@ public class RoutingService {
      */
     public Map<String, Object> routeMetrics(List<String> path, GraphRequest request) {
 
+        List<Edge> edges = new ArrayList<>();
+        for (int i = 0; path != null && i < path.size() - 1; i++) {
+            Edge edge = findEdge(path.get(i), path.get(i + 1), request);
+            if (edge != null) {
+                edges.add(edge);
+            }
+        }
+        return metricsFor(edges);
+    }
+
+    private Map<String, Object> routeMetricsExact(List<EdgeRef> selectedEdges, GraphRequest request) {
+
+        List<Edge> requestEdges = request.getEdges() == null ? List.of() : request.getEdges();
+        List<Edge> edges = new ArrayList<>(selectedEdges.size());
+        for (EdgeRef edgeRef : selectedEdges) {
+            edges.add(requestEdges.get(edgeRef.requestIndex()));
+        }
+        return metricsFor(edges);
+    }
+
+    private Map<String, Object> metricsFor(List<Edge> edges) {
+
         long latency = 0L;
         int bottleneck = Integer.MAX_VALUE;
         long utilizationSum = 0L;
@@ -98,20 +127,13 @@ public class RoutingService {
         boolean high = false;
         boolean medium = false;
 
-        for (int i = 0; path != null && i < path.size() - 1; i++) {
-
-            Edge edge = findEdge(path.get(i), path.get(i + 1), request);
-
-            if (edge == null) {
-                continue;
-            }
-
+        for (Edge edge : edges) {
             links++;
             latency += Math.max(edge.getLatency(), 0);
             bottleneck = Math.min(bottleneck, Math.max(edge.getCapacity(), 0));
             utilizationSum = addUtilization(utilizationSum, utilizationOf(edge));
 
-            String level = edge.getTrafficLevel() == null ? "LOW" : edge.getTrafficLevel().toUpperCase();
+            String level = edge.getTrafficLevel() == null ? "LOW" : edge.getTrafficLevel().toUpperCase(Locale.ROOT);
             if ("HIGH".equals(level)) high = true;
             if ("MEDIUM".equals(level)) medium = true;
         }
@@ -128,7 +150,7 @@ public class RoutingService {
     }
 
     private int utilizationOf(Edge edge) {
-        return switch (edge.getTrafficLevel() == null ? "LOW" : edge.getTrafficLevel().toUpperCase()) {
+        return switch (edge.getTrafficLevel() == null ? "LOW" : edge.getTrafficLevel().toUpperCase(Locale.ROOT)) {
             case "HIGH" -> 85;
             case "MEDIUM" -> 55;
             default -> 15;
@@ -151,7 +173,7 @@ public class RoutingService {
         boolean congestionAware = request.isUseTraffic();
         boolean failureAware = (request.getFailedNodes() != null && !request.getFailedNodes().isEmpty())
                 || !failed.isEmpty()
-                || (request.getEdges() != null && request.getEdges().stream().anyMatch(Edge::isDisabled));
+                || (request.getEdges() != null && request.getEdges().stream().anyMatch(edge -> edge.isDisabled()));
 
         List<Map<String, Object>> factors = List.of(
                 Map.of("name", "Distance (base link cost)", "applied", true),
@@ -212,6 +234,238 @@ public class RoutingService {
         return copy;
     }
 
+    public YenResult yenKShortest(GraphRequest request, int k) {
+
+        long start = System.nanoTime();
+        YenResult response = new YenResult();
+        response.setSource(request.getSource());
+        response.setDestination(request.getDestination());
+        response.setRequestedK(k);
+
+        if (k < 1 || k > MAX_YEN_K) {
+            response.setMessage("K must be between 1 and " + MAX_YEN_K + ".");
+            return response;
+        }
+
+        Set<String> nodes = collectNodes(request);
+        if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
+            response.setMessage("Source or destination node is unavailable.");
+            return response;
+        }
+
+        Map<String, List<EdgeRef>> graph = buildAdjacency(request);
+        try {
+            validateActiveEdgeCostRange(graph, request);
+        } catch (EdgeCostRangeException ex) {
+            response.setMessage(EDGE_COST_RANGE_MESSAGE);
+            return response;
+        }
+
+        if (hasNegativeEdgeCost(graph, request)) {
+            response.setMessage("Yen's algorithm requires non-negative edge costs.");
+            return response;
+        }
+
+        List<Edge> requestEdges = request.getEdges() == null ? List.of() : request.getEdges();
+        YenCandidate first;
+        try {
+            first = shortestYenPath(
+                    graph, nodes, request.getSource(), request.getDestination(),
+                    request, requestEdges, Set.of(), Set.of());
+        } catch (DistanceRangeException ex) {
+            response.setMessage(ROUTE_COST_RANGE_MESSAGE);
+            return response;
+        }
+
+        if (first == null) {
+            response.setMessage("No route available between " + request.getSource()
+                    + " and " + request.getDestination() + ".");
+            return response;
+        }
+        if (first.cost() < Integer.MIN_VALUE || first.cost() > Integer.MAX_VALUE) {
+            response.setMessage(ROUTE_COST_RANGE_MESSAGE);
+            return response;
+        }
+
+        List<YenCandidate> accepted = new ArrayList<>();
+        Set<List<EdgeRef>> acceptedEdges = new HashSet<>();
+        PriorityQueue<YenCandidate> candidates = new PriorityQueue<>(
+                Comparator.comparingLong((YenCandidate candidate) -> candidate.cost())
+                        .thenComparingInt((YenCandidate candidate) -> candidate.sequence()));
+        List<RouteResult> paths = new ArrayList<>();
+        int sequence = 0;
+
+        accepted.add(first);
+        acceptedEdges.add(first.path().edges());
+        paths.add(yenRoute(request, first));
+        sequence = addYenCandidates(
+                first, accepted, candidates, sequence, graph, nodes, request, requestEdges);
+
+        while (paths.size() < k && !candidates.isEmpty()) {
+            YenCandidate candidate = candidates.poll();
+            if (!acceptedEdges.add(candidate.path().edges())) {
+                continue;
+            }
+            if (candidate.cost() < Integer.MIN_VALUE || candidate.cost() > Integer.MAX_VALUE) {
+                continue;
+            }
+
+            accepted.add(candidate);
+            paths.add(yenRoute(request, candidate));
+            if (paths.size() == k) {
+                break;
+            }
+
+            sequence = addYenCandidates(
+                    candidate, accepted, candidates, sequence, graph, nodes, request, requestEdges);
+        }
+
+        long elapsed = System.nanoTime() - start;
+        double executionTimeMs = Math.max(elapsed / 1_000_000.0, 0.01);
+        paths.forEach(path -> path.setExecutionTimeMs(executionTimeMs));
+        response.setFound(!paths.isEmpty());
+        response.setPaths(paths);
+        response.setMessage(paths.isEmpty()
+                ? "No additional loop-free route was found."
+                : "Found " + paths.size() + " loop-free route(s) ordered by total cost.");
+        return response;
+    }
+
+    private int addYenCandidates(YenCandidate candidate,
+                                 List<YenCandidate> accepted,
+                                 PriorityQueue<YenCandidate> candidates,
+                                 int sequence,
+                                 Map<String, List<EdgeRef>> graph,
+                                 Set<String> nodes,
+                                 GraphRequest request,
+                                 List<Edge> requestEdges) {
+
+        for (int spurIndex = 0; spurIndex < candidate.path().nodes().size() - 1; spurIndex++) {
+            List<String> rootNodes = candidate.path().nodes().subList(0, spurIndex + 1);
+            List<EdgeRef> rootEdges = candidate.path().edges().subList(0, spurIndex);
+            Set<String> bannedNodes = new HashSet<>(rootNodes.subList(0, spurIndex));
+            Set<Integer> bannedEdges = new HashSet<>();
+
+            for (YenCandidate prior : accepted) {
+                if (prior.path().nodes().size() <= spurIndex
+                        || !prior.path().nodes().subList(0, rootNodes.size()).equals(rootNodes)) {
+                    continue;
+                }
+                bannedEdges.add(prior.path().edges().get(spurIndex).requestIndex());
+            }
+
+            long rootCost = 0L;
+            try {
+                for (EdgeRef edgeRef : rootEdges) {
+                    rootCost = addDistance(rootCost, costOf(edgeRef.edge(), request));
+                }
+                YenCandidate spur = shortestYenPath(
+                        graph, nodes, rootNodes.get(rootNodes.size() - 1), request.getDestination(),
+                        request, requestEdges, bannedNodes, bannedEdges);
+                if (spur == null) {
+                    continue;
+                }
+
+                List<String> combinedNodes = new ArrayList<>(rootNodes);
+                combinedNodes.addAll(spur.path().nodes().subList(1, spur.path().nodes().size()));
+                List<EdgeRef> combinedEdges = new ArrayList<>(rootEdges);
+                combinedEdges.addAll(spur.path().edges());
+                long totalCost = addDistance(rootCost, spur.cost());
+                candidates.add(new YenCandidate(
+                        totalCost, sequence++, new PathSelection(combinedNodes, combinedEdges)));
+            } catch (DistanceRangeException ex) {
+                // An overflowing alternative cannot be represented by RouteResult.
+            }
+        }
+        return sequence;
+    }
+
+    private YenCandidate shortestYenPath(Map<String, List<EdgeRef>> graph,
+                                          Set<String> nodes,
+                                          String source,
+                                          String destination,
+                                          GraphRequest request,
+                                          List<Edge> requestEdges,
+                                          Set<String> bannedNodes,
+                                          Set<Integer> bannedEdges) {
+
+        if (bannedNodes.contains(source) || bannedNodes.contains(destination)) {
+            return null;
+        }
+        if (source.equals(destination)) {
+            return new YenCandidate(0L, 0, new PathSelection(List.of(source), List.of()));
+        }
+
+        Map<String, Long> distance = new LinkedHashMap<>();
+        Map<String, String> previous = new HashMap<>();
+        Map<String, EdgeRef> previousEdges = new HashMap<>();
+        Set<String> visited = new LinkedHashSet<>();
+        nodes.forEach(node -> distance.put(node, Long.MAX_VALUE));
+        distance.put(source, 0L);
+
+        PriorityQueue<DistanceEntry> open = new PriorityQueue<>(
+                Comparator.comparingLong(entry -> entry.distance()));
+        open.add(new DistanceEntry(source, 0L));
+
+        while (!open.isEmpty()) {
+            DistanceEntry entry = open.poll();
+            String current = entry.node();
+            if (visited.contains(current) || entry.distance() != distance.get(current)) {
+                continue;
+            }
+            visited.add(current);
+            if (current.equals(destination)) {
+                break;
+            }
+
+            for (EdgeRef edgeRef : graph.getOrDefault(current, List.of())) {
+                Edge edge = edgeRef.edge();
+                if (bannedNodes.contains(edge.getDestination())
+                        || bannedEdges.contains(edgeRef.requestIndex())) {
+                    continue;
+                }
+                long candidate = addDistance(distance.get(current), costOf(edge, request));
+                if (candidate < distance.get(edge.getDestination())) {
+                    distance.put(edge.getDestination(), candidate);
+                    previous.put(edge.getDestination(), current);
+                    previousEdges.put(edge.getDestination(), edgeRef);
+                    open.add(new DistanceEntry(edge.getDestination(), candidate));
+                }
+            }
+        }
+
+        Long destinationCost = distance.get(destination);
+        if (destinationCost == null || destinationCost == Long.MAX_VALUE) {
+            return null;
+        }
+        PathSelection path = reconstructPathSafely(
+                source, destination, previous, previousEdges, nodes, requestEdges);
+        return path == null ? null : new YenCandidate(destinationCost, 0, path);
+    }
+
+    private RouteResult yenRoute(GraphRequest request, YenCandidate candidate) {
+
+        RouteResult result = baseResult(request, "YEN");
+        result.setFound(true);
+        result.setPath(candidate.path().nodes());
+        result.setCost((int) candidate.cost());
+        result.setHops(Math.max(candidate.path().nodes().size() - 1, 0));
+        result.setVisitedNodes(candidate.path().nodes().size());
+        result.setMessage("Loop-free route found using Yen's K-shortest paths.");
+        result.setMetrics(routeMetricsExact(candidate.path().edges(), request));
+
+        Map<String, Object> decision = new LinkedHashMap<>();
+        decision.put("algorithm", prettyName("YEN"));
+        decision.put("route", String.join(" -> ", candidate.path().nodes()));
+        decision.put("cost", result.getCost());
+        decision.put("latencyMs", result.getMetrics().get("totalLatencyMs"));
+        decision.put("capacity", result.getMetrics().get("averageCapacity") + "%");
+        decision.put("traffic", result.getMetrics().get("trafficLevel"));
+        decision.put("reasons", List.of("Loop-free path ordered by total effective cost."));
+        result.setDecision(decision);
+        return result;
+    }
+
     /* =====================================================
        GRAPH HELPERS
     ===================================================== */
@@ -270,12 +524,12 @@ public class RoutingService {
     }
 
     private void validateActiveEdgeCostRange(
-            Map<String, List<Edge>> graph,
+            Map<String, List<EdgeRef>> graph,
             GraphRequest request) {
 
-        for (List<Edge> edges : graph.values()) {
-            for (Edge edge : edges) {
-                costOf(edge, request);
+        for (List<EdgeRef> edges : graph.values()) {
+            for (EdgeRef edgeRef : edges) {
+                costOf(edgeRef.edge(), request);
             }
         }
     }
@@ -290,6 +544,25 @@ public class RoutingService {
         private DistanceRangeException() {
             super(ROUTE_COST_RANGE_MESSAGE);
         }
+    }
+
+    record EdgeRef(int requestIndex, Edge edge, boolean reversed) {
+    }
+
+    record RouteComputation(RouteResult result, List<EdgeRef> selectedEdges) {
+        RouteComputation {
+            selectedEdges = List.copyOf(selectedEdges);
+        }
+    }
+
+    private record PathSelection(List<String> nodes, List<EdgeRef> edges) {
+        private PathSelection {
+            nodes = List.copyOf(nodes);
+            edges = List.copyOf(edges);
+        }
+    }
+
+    private record YenCandidate(long cost, int sequence, PathSelection path) {
     }
 
     private record DistanceEntry(String node, long distance) {
@@ -334,17 +607,17 @@ public class RoutingService {
     }
 
     private boolean hasNegativeEdgeCost(
-            Map<String, List<Edge>> graph,
+            Map<String, List<EdgeRef>> graph,
             GraphRequest request) {
 
         return graph.values().stream()
-                .flatMap(List::stream)
-                .anyMatch(edge -> costOf(edge, request) < 0);
+                .flatMap(edgeList -> edgeList.stream())
+                .anyMatch(edgeRef -> costOf(edgeRef.edge(), request) < 0);
     }
 
-    private Map<String, List<Edge>> buildAdjacency(GraphRequest request) {
+    private Map<String, List<EdgeRef>> buildAdjacency(GraphRequest request) {
 
-        Map<String, List<Edge>> graph = new HashMap<>();
+        Map<String, List<EdgeRef>> graph = new HashMap<>();
 
         if (request.getEdges() == null) {
             return graph;
@@ -354,7 +627,9 @@ public class RoutingService {
         Set<String> failedEdges = new HashSet<>(
                 request.getFailedEdges() == null ? List.of() : request.getFailedEdges());
 
+        int requestIndex = 0;
         for (Edge edge : request.getEdges()) {
+            int currentIndex = requestIndex++;
 
             if (edgeBlocked(edge, request)) {
                 continue;
@@ -364,7 +639,8 @@ public class RoutingService {
                 continue;
             }
 
-            graph.computeIfAbsent(edge.getSource(), k -> new ArrayList<>()).add(edge);
+            graph.computeIfAbsent(edge.getSource(), k -> new ArrayList<>())
+                    .add(new EdgeRef(currentIndex, edge, false));
 
             if (!request.isDirected()) {
                 String reverseKey = edge.getDestination() + "->" + edge.getSource();
@@ -373,7 +649,8 @@ public class RoutingService {
                     reversed.setLatency(edge.getLatency());
                     reversed.setTrafficLevel(edge.getTrafficLevel());
                     reversed.setCapacity(edge.getCapacity());
-                    graph.computeIfAbsent(edge.getDestination(), k -> new ArrayList<>()).add(reversed);
+                    graph.computeIfAbsent(edge.getDestination(), k -> new ArrayList<>())
+                            .add(new EdgeRef(currentIndex, reversed, true));
                 }
             }
         }
@@ -393,50 +670,16 @@ public class RoutingService {
         return result;
     }
 
-    private RouteResult finish(RouteResult result,
-                               Map<String, String> previous,
-                               Map<String, Integer> distance,
-                               Set<String> nodes) {
-
-        String destination = result.getDestination();
-
-        if (destination == null || !distance.containsKey(destination)
-                || distance.get(destination) == null
-                || distance.get(destination) >= Integer.MAX_VALUE) {
-            result.setFound(false);
-            result.setMessage("No route available between " + result.getSource()
-                    + " and " + result.getDestination() + ".");
-            return result;
-        }
-
-        List<String> path = new ArrayList<>();
-        String current = destination;
-
-        while (current != null) {
-            path.add(current);
-            current = previous.get(current);
-        }
-
-        Collections.reverse(path);
-
-        if (path.isEmpty() || !path.get(0).equals(result.getSource())) {
-            result.setFound(false);
-            result.setMessage("No route available.");
-            return result;
-        }
-
-        result.setFound(true);
-        result.setPath(path);
-        result.setCost(distance.get(destination));
-        result.setHops(Math.max(path.size() - 1, 0));
-        result.setMessage("Route found using " + prettyName(result.getAlgorithm()) + ".");
-        return result;
+    private static RouteComputation emptyComputation(RouteResult result) {
+        return new RouteComputation(result, List.of());
     }
 
-    private RouteResult finishLong(RouteResult result,
-                                   Map<String, String> previous,
-                                   Map<String, Long> distance,
-                                   Set<String> nodes) {
+    private RouteComputation finishLong(RouteResult result,
+                                        Map<String, String> previous,
+                                        Map<String, EdgeRef> previousEdges,
+                                        Map<String, Long> distance,
+                                        Set<String> nodes,
+                                        GraphRequest request) {
 
         String source = result.getSource();
         String destination = result.getDestination();
@@ -447,7 +690,7 @@ public class RoutingService {
             result.setCost(0);
             result.setHops(0);
             result.setMessage("Route found using " + prettyName(result.getAlgorithm()) + ".");
-            return result;
+            return emptyComputation(result);
         }
 
         Long destinationCost = distance.get(destination);
@@ -455,37 +698,54 @@ public class RoutingService {
             result.setFound(false);
             result.setMessage("No route available between " + source
                     + " and " + destination + ".");
-            return result;
+            return emptyComputation(result);
         }
 
         if (destinationCost < Integer.MIN_VALUE || destinationCost > Integer.MAX_VALUE) {
             result.setFound(false);
             result.setPath(List.of());
             result.setMessage(ROUTE_COST_RANGE_MESSAGE);
-            return result;
+            return emptyComputation(result);
         }
 
-        List<String> path = reconstructPathSafely(source, destination, previous, nodes);
-        if (path == null) {
+        List<Edge> requestEdges = request.getEdges() == null ? List.of() : request.getEdges();
+        PathSelection selection = reconstructPathSafely(
+                source, destination, previous, previousEdges, nodes, requestEdges);
+        if (selection == null) {
             result.setFound(false);
             result.setPath(List.of());
             result.setMessage("No route available.");
-            return result;
+            return emptyComputation(result);
         }
 
         result.setFound(true);
-        result.setPath(path);
+        result.setPath(selection.nodes());
         result.setCost(destinationCost.intValue());
-        result.setHops(Math.max(path.size() - 1, 0));
+        result.setHops(Math.max(selection.nodes().size() - 1, 0));
         result.setMessage("Route found using " + prettyName(result.getAlgorithm()) + ".");
-        return result;
+        return new RouteComputation(result, selection.edges());
     }
 
+    // Retained for reflective compatibility tests.
+    @SuppressWarnings("unused")
     private static List<String> reconstructPathSafely(
             String source,
             String destination,
             Map<String, String> previous,
             Set<String> nodes) {
+
+        PathSelection selection = reconstructPathSafely(
+                source, destination, previous, null, nodes, List.of());
+        return selection == null ? null : selection.nodes();
+    }
+
+    private static PathSelection reconstructPathSafely(
+            String source,
+            String destination,
+            Map<String, String> previous,
+            Map<String, EdgeRef> previousEdges,
+            Set<String> nodes,
+            List<Edge> requestEdges) {
 
         if (source == null || destination == null
                 || !nodes.contains(source) || !nodes.contains(destination)) {
@@ -493,10 +753,11 @@ public class RoutingService {
         }
 
         if (source.equals(destination)) {
-            return List.of(source);
+            return new PathSelection(List.of(source), List.of());
         }
 
         List<String> path = new ArrayList<>();
+        List<EdgeRef> reverseEdges = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         String current = destination;
 
@@ -505,14 +766,56 @@ public class RoutingService {
                 return null;
             }
             path.add(current);
-            current = previous.get(current);
+
+            String parent = previous.get(current);
+            if (parent != null && previousEdges != null) {
+                EdgeRef edgeRef = previousEdges.get(current);
+                if (!isValidTransition(parent, current, edgeRef, requestEdges)) {
+                    return null;
+                }
+                reverseEdges.add(edgeRef);
+            }
+            current = parent;
         }
 
         Collections.reverse(path);
+        Collections.reverse(reverseEdges);
         if (path.isEmpty() || !path.get(0).equals(source)) {
             return null;
         }
-        return path;
+        if (previousEdges != null && reverseEdges.size() != path.size() - 1) {
+            return null;
+        }
+        return new PathSelection(path, reverseEdges);
+    }
+
+    private static boolean isValidTransition(String from,
+                                              String to,
+                                              EdgeRef edgeRef,
+                                              List<Edge> requestEdges) {
+
+        if (edgeRef == null || edgeRef.edge() == null
+                || !Objects.equals(edgeRef.edge().getSource(), from)
+                || !Objects.equals(edgeRef.edge().getDestination(), to)) {
+            return false;
+        }
+
+        int requestIndex = edgeRef.requestIndex();
+        if (requestIndex < 0 || requestIndex >= requestEdges.size()) {
+            return false;
+        }
+
+        Edge original = requestEdges.get(requestIndex);
+        if (original == null) {
+            return false;
+        }
+
+        if (edgeRef.reversed()) {
+            return Objects.equals(original.getDestination(), from)
+                    && Objects.equals(original.getSource(), to);
+        }
+        return Objects.equals(original.getSource(), from)
+                && Objects.equals(original.getDestination(), to);
     }
 
     public static String prettyName(String algorithm) {
@@ -521,40 +824,9 @@ public class RoutingService {
             case "BELLMAN_FORD" -> "Bellman-Ford";
             case "A_STAR" -> "A* Search";
             case "FLOYD_WARSHALL" -> "Floyd-Warshall";
+            case "YEN" -> "Yen's K-Shortest Simple Paths";
             default -> "Dijkstra's Algorithm";
         };
-    }
-
-    private RouteResult.AnimationStep step(int number,
-                                           String currentNode,
-                                           Set<String> visited,
-                                           Collection<String> frontier,
-                                           List<String> relaxed,
-                                           Map<String, Integer> distance,
-                                           String message) {
-
-        RouteResult.AnimationStep step = new RouteResult.AnimationStep();
-        step.setStepNumber(number);
-        step.setCurrentNode(currentNode);
-        step.setVisited(new ArrayList<>(visited));
-        step.setFrontier(new ArrayList<>(frontier));
-        step.setRelaxedEdges(relaxed);
-
-        Map<String, Integer> snapshot = new LinkedHashMap<>();
-        List<String> unreachable = new ArrayList<>();
-        distance.forEach((k, v) -> {
-            if (v >= Integer.MAX_VALUE) {
-                unreachable.add(k);
-                snapshot.put(k, -1);
-            } else {
-                snapshot.put(k, v);
-            }
-        });
-        step.setDistances(snapshot);
-        step.setUnreachableNodes(unreachable);
-
-        step.setMessage(message);
-        return step;
     }
 
     private RouteResult.AnimationStep stepLong(int number,
@@ -591,16 +863,16 @@ public class RoutingService {
        DIJKSTRA (with animation trace)
     ===================================================== */
 
-    private RouteResult dijkstra(GraphRequest request) {
+    private RouteComputation dijkstra(GraphRequest request) {
 
         RouteResult result = baseResult(request, "DIJKSTRA");
 
-        Map<String, List<Edge>> graph = buildAdjacency(request);
+        Map<String, List<EdgeRef>> graph = buildAdjacency(request);
         Set<String> nodes = collectNodes(request);
 
         if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
             result.setMessage("Source or destination node is unavailable.");
-            return result;
+            return emptyComputation(result);
         }
 
         validateActiveEdgeCostRange(graph, request);
@@ -609,18 +881,19 @@ public class RoutingService {
             result.setMessage(
                     "Dijkstra cannot process negative edge costs. Use Bellman-Ford instead."
             );
-            return result;
+            return emptyComputation(result);
         }
 
         Map<String, Long> distance = new LinkedHashMap<>();
         Map<String, String> previous = new HashMap<>();
+        Map<String, EdgeRef> previousEdges = new HashMap<>();
         Set<String> visited = new LinkedHashSet<>();
 
         nodes.forEach(node -> distance.put(node, Long.MAX_VALUE));
         distance.put(request.getSource(), 0L);
 
         PriorityQueue<DistanceEntry> pq = new PriorityQueue<>(
-                Comparator.comparingLong(DistanceEntry::distance));
+                Comparator.comparingLong(entry -> entry.distance()));
         pq.add(new DistanceEntry(request.getSource(), 0L));
 
         int stepNumber = 1;
@@ -639,13 +912,15 @@ public class RoutingService {
             List<String> relaxed = new ArrayList<>();
             List<String> frontier = new ArrayList<>();
 
-            for (Edge edge : graph.getOrDefault(current, List.of())) {
+            for (EdgeRef edgeRef : graph.getOrDefault(current, List.of())) {
+                Edge edge = edgeRef.edge();
 
                 long candidate = addDistance(distance.get(current), costOf(edge, request));
 
                 if (candidate < distance.get(edge.getDestination())) {
                     distance.put(edge.getDestination(), candidate);
                     previous.put(edge.getDestination(), current);
+                    previousEdges.put(edge.getDestination(), edgeRef);
                     relaxed.add(current + "->" + edge.getDestination());
                     pq.add(new DistanceEntry(edge.getDestination(), candidate));
                 }
@@ -666,8 +941,9 @@ public class RoutingService {
             ));
         }
 
-        RouteResult finished = finishLong(result, previous, distance, nodes);
-        finished.setVisitedNodes(visited.size());
+        RouteComputation finished = finishLong(
+                result, previous, previousEdges, distance, nodes, request);
+        finished.result().setVisitedNodes(visited.size());
         return finished;
     }
 
@@ -675,16 +951,16 @@ public class RoutingService {
        BFS (fewest hops)
     ===================================================== */
 
-    private RouteResult bfs(GraphRequest request) {
+    private RouteComputation bfs(GraphRequest request) {
 
         RouteResult result = baseResult(request, "BFS");
 
-        Map<String, List<Edge>> graph = buildAdjacency(request);
+        Map<String, List<EdgeRef>> graph = buildAdjacency(request);
         Set<String> nodes = collectNodes(request);
 
         if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
             result.setMessage("Source or destination node is unavailable.");
-            return result;
+            return emptyComputation(result);
         }
 
         validateActiveEdgeCostRange(graph, request);
@@ -696,11 +972,12 @@ public class RoutingService {
             result.setCost(0);
             result.setHops(0);
             result.setMessage("Route found using " + prettyName(result.getAlgorithm()) + ".");
-            return result;
+            return emptyComputation(result);
         }
 
         Map<String, Long> distance = new LinkedHashMap<>();
         Map<String, String> previous = new HashMap<>();
+        Map<String, EdgeRef> previousEdges = new HashMap<>();
         Set<String> visited = new LinkedHashSet<>();
 
         nodes.forEach(node -> distance.put(node, Long.MAX_VALUE));
@@ -724,7 +1001,8 @@ public class RoutingService {
             List<String> relaxed = new ArrayList<>();
             List<String> frontier = new ArrayList<>();
 
-            for (Edge edge : graph.getOrDefault(current, List.of())) {
+            for (EdgeRef edgeRef : graph.getOrDefault(current, List.of())) {
+                Edge edge = edgeRef.edge();
 
                 if (!visited.contains(edge.getDestination())
                         && distance.get(edge.getDestination()) == Long.MAX_VALUE) {
@@ -732,6 +1010,7 @@ public class RoutingService {
                     long newDist = addDistance(distance.get(current), costOf(edge, request));
                     distance.put(edge.getDestination(), newDist);
                     previous.put(edge.getDestination(), current);
+                    previousEdges.put(edge.getDestination(), edgeRef);
                     relaxed.add(current + "->" + edge.getDestination());
                     frontier.add(edge.getDestination());
                     queue.add(edge.getDestination());
@@ -750,58 +1029,39 @@ public class RoutingService {
         }
 
         // Use long‑distance finaliser for safe path reconstruction
-        RouteResult finished = finishLong(result, previous, distance, nodes);
-        finished.setVisitedNodes(visited.size());
+        RouteComputation finished = finishLong(
+                result, previous, previousEdges, distance, nodes, request);
+        finished.result().setVisitedNodes(visited.size());
 
         return finished;
-    }
-
-    private int pathCost(List<String> path,
-                         Map<String, List<Edge>> graph,
-                         GraphRequest request) {
-
-        int total = 0;
-
-        for (int i = 0; i < path.size() - 1; i++) {
-
-            final String from = path.get(i);
-            final String to = path.get(i + 1);
-
-            Optional<Edge> match = graph.getOrDefault(from, List.of()).stream()
-                    .filter(e -> e.getDestination().equals(to))
-                    .findFirst();
-
-            total += match.map(edge -> costOf(edge, request)).orElse(0);
-        }
-
-        return total;
     }
 
     /* =====================================================
        BELLMAN-FORD
     ===================================================== */
 
-    private RouteResult bellmanFord(GraphRequest request) {
+    private RouteComputation bellmanFord(GraphRequest request) {
 
         RouteResult result = baseResult(request, "BELLMAN_FORD");
 
-        Map<String, List<Edge>> graph = buildAdjacency(request);
+        Map<String, List<EdgeRef>> graph = buildAdjacency(request);
         Set<String> nodes = collectNodes(request);
 
         if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
             result.setMessage("Source or destination node is unavailable.");
-            return result;
+            return emptyComputation(result);
         }
 
         validateActiveEdgeCostRange(graph, request);
 
         Map<String, Long> distance = new LinkedHashMap<>();
         Map<String, String> previous = new HashMap<>();
+        Map<String, EdgeRef> previousEdges = new HashMap<>();
 
         nodes.forEach(node -> distance.put(node, Long.MAX_VALUE));
         distance.put(request.getSource(), 0L);
 
-        List<Edge> allEdges = graph.values().stream().flatMap(List::stream).toList();
+        List<EdgeRef> allEdges = graph.values().stream().flatMap(edgeList -> edgeList.stream()).toList();
 
         Set<String> emptyVisited = new LinkedHashSet<>();
         int stepNumber = 1;
@@ -811,7 +1071,8 @@ public class RoutingService {
             boolean changed = false;
             List<String> relaxed = new ArrayList<>();
 
-            for (Edge edge : allEdges) {
+            for (EdgeRef edgeRef : allEdges) {
+                Edge edge = edgeRef.edge();
 
                 long fromCost = distance.get(edge.getSource());
 
@@ -824,6 +1085,7 @@ public class RoutingService {
                 if (candidate < distance.get(edge.getDestination())) {
                     distance.put(edge.getDestination(), candidate);
                     previous.put(edge.getDestination(), edge.getSource());
+                    previousEdges.put(edge.getDestination(), edgeRef);
                     relaxed.add(edge.getSource() + "->" + edge.getDestination());
                     changed = true;
                 }
@@ -844,7 +1106,8 @@ public class RoutingService {
             }
         }
 
-        for (Edge edge : allEdges) {
+        for (EdgeRef edgeRef : allEdges) {
+            Edge edge = edgeRef.edge();
             long fromCost = distance.get(edge.getSource());
 
             if (fromCost == Long.MAX_VALUE) {
@@ -854,12 +1117,13 @@ public class RoutingService {
             if (addDistance(fromCost, costOf(edge, request)) < distance.get(edge.getDestination())) {
                 result.setMessage(NEGATIVE_CYCLE_MESSAGE);
                 result.setFound(false);
-                return result;
+                return emptyComputation(result);
             }
         }
 
-        RouteResult finished = finishLong(result, previous, distance, nodes);
-        finished.setVisitedNodes(nodes.size());
+        RouteComputation finished = finishLong(
+                result, previous, previousEdges, distance, nodes, request);
+        finished.result().setVisitedNodes(nodes.size());
         return finished;
     }
 
@@ -867,16 +1131,16 @@ public class RoutingService {
        A* (admissible hop-based heuristic)
     ===================================================== */
 
-    private RouteResult aStar(GraphRequest request) {
+    private RouteComputation aStar(GraphRequest request) {
 
         RouteResult result = baseResult(request, "A_STAR");
 
-        Map<String, List<Edge>> graph = buildAdjacency(request);
+        Map<String, List<EdgeRef>> graph = buildAdjacency(request);
         Set<String> nodes = collectNodes(request);
 
         if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
             result.setMessage("Source or destination node is unavailable.");
-            return result;
+            return emptyComputation(result);
         }
 
         validateActiveEdgeCostRange(graph, request);
@@ -885,13 +1149,13 @@ public class RoutingService {
             result.setMessage(
                     "A* requires non-negative edge costs. Use Bellman-Ford for negative weights."
             );
-            return result;
+            return emptyComputation(result);
         }
 
         // Heuristic: minEdgeWeight * hopDistanceToDestination (admissible)
         int minEdge = graph.values().stream()
-                .flatMap(List::stream)
-                .mapToInt(e -> costOf(e, request))
+                .flatMap(edgeList -> edgeList.stream())
+                .mapToInt(edgeRef -> costOf(edgeRef.edge(), request))
                 .min()
                 .orElse(0);
 
@@ -899,13 +1163,14 @@ public class RoutingService {
 
         Map<String, Long> gScore = new LinkedHashMap<>();
         Map<String, String> previous = new HashMap<>();
+        Map<String, EdgeRef> previousEdges = new HashMap<>();
         Set<String> visited = new LinkedHashSet<>();
 
         nodes.forEach(node -> gScore.put(node, Long.MAX_VALUE));
         gScore.put(request.getSource(), 0L);
 
-        Comparator<AStarEntry> byF = Comparator.comparingLong(AStarEntry::fScore)
-                .thenComparing(AStarEntry::node);
+        Comparator<AStarEntry> byF = Comparator.comparingLong((AStarEntry entry) -> entry.fScore())
+                .thenComparing((AStarEntry entry) -> entry.node());
 
         PriorityQueue<AStarEntry> open = new PriorityQueue<>(byF);
         open.add(new AStarEntry(
@@ -934,13 +1199,15 @@ public class RoutingService {
             List<String> relaxed = new ArrayList<>();
             List<String> frontier = new ArrayList<>();
 
-            for (Edge edge : graph.getOrDefault(current, List.of())) {
+            for (EdgeRef edgeRef : graph.getOrDefault(current, List.of())) {
+                Edge edge = edgeRef.edge();
 
                 long candidate = addDistance(gScore.get(current), costOf(edge, request));
 
                 if (candidate < gScore.get(edge.getDestination())) {
                     gScore.put(edge.getDestination(), candidate);
                     previous.put(edge.getDestination(), current);
+                    previousEdges.put(edge.getDestination(), edgeRef);
                     relaxed.add(current + "->" + edge.getDestination());
                     open.add(new AStarEntry(
                             edge.getDestination(),
@@ -968,8 +1235,9 @@ public class RoutingService {
             }
         }
 
-        RouteResult finished = finishLong(result, previous, gScore, nodes);
-        finished.setVisitedNodes(visited.size());
+        RouteComputation finished = finishLong(
+                result, previous, previousEdges, gScore, nodes, request);
+        finished.result().setVisitedNodes(visited.size());
         return finished;
     }
 
@@ -989,15 +1257,15 @@ public class RoutingService {
     }
 
     private Map<String, Integer> hopDistanceTo(GraphRequest request,
-                                               Map<String, List<Edge>> graph,
+                                               Map<String, List<EdgeRef>> graph,
                                                String target) {
 
         // Reverse BFS to count hops from every node to the target
         Map<String, List<String>> reverse = new HashMap<>();
 
         graph.forEach((from, edgeList) ->
-                edgeList.forEach(edge ->
-                        reverse.computeIfAbsent(edge.getDestination(), k -> new ArrayList<>())
+                edgeList.forEach(edgeRef ->
+                        reverse.computeIfAbsent(edgeRef.edge().getDestination(), k -> new ArrayList<>())
                                 .add(from)));
 
         Map<String, Integer> hops = new HashMap<>();
@@ -1025,16 +1293,16 @@ public class RoutingService {
        FLOYD-WARSHALL (all pairs)
     ===================================================== */
 
-    private RouteResult floydWarshall(GraphRequest request) {
+    private RouteComputation floydWarshall(GraphRequest request) {
 
         RouteResult result = baseResult(request, "FLOYD_WARSHALL");
 
-        Map<String, List<Edge>> graph = buildAdjacency(request);
+        Map<String, List<EdgeRef>> graph = buildAdjacency(request);
         List<String> nodes = new ArrayList<>(collectNodes(request));
 
         if (!nodes.contains(request.getSource()) || !nodes.contains(request.getDestination())) {
             result.setMessage("Source or destination node is unavailable.");
-            return result;
+            return emptyComputation(result);
         }
 
         validateActiveEdgeCostRange(graph, request);
@@ -1047,6 +1315,7 @@ public class RoutingService {
 
         long[][] dist = new long[n][n];
         int[][] next = new int[n][n];
+        EdgeRef[][] firstEdge = new EdgeRef[n][n];
 
         for (long[] row : dist) {
             Arrays.fill(row, Long.MAX_VALUE);
@@ -1058,13 +1327,15 @@ public class RoutingService {
             dist[i][i] = 0L;
         }
 
-        for (Edge edge : graph.values().stream().flatMap(List::stream).toList()) {
+        for (EdgeRef edgeRef : graph.values().stream().flatMap(edgeList -> edgeList.stream()).toList()) {
+            Edge edge = edgeRef.edge();
             int u = index.get(edge.getSource());
             int v = index.get(edge.getDestination());
             int cost = costOf(edge, request);
             if (cost < dist[u][v]) {
                 dist[u][v] = cost;
                 next[u][v] = v;
+                firstEdge[u][v] = edgeRef;
             }
         }
 
@@ -1082,6 +1353,7 @@ public class RoutingService {
                     if (candidate < dist[i][j]) {
                         dist[i][j] = candidate;
                         next[i][j] = next[i][k];
+                        firstEdge[i][j] = firstEdge[i][k];
                     }
                 }
             }
@@ -1112,42 +1384,62 @@ public class RoutingService {
                     && dist[k][t] != Long.MAX_VALUE) {
                 result.setMessage(NEGATIVE_CYCLE_MESSAGE);
                 result.setFound(false);
-                return result;
+                return emptyComputation(result);
             }
         }
 
         if (dist[s][t] == Long.MAX_VALUE) {
             result.setMessage("No route available between " + request.getSource()
                     + " and " + request.getDestination() + ".");
-            return result;
+            return emptyComputation(result);
         }
 
-        List<String> path = reconstructFloydPathSafely(s, t, nodes, next);
-        if (path == null) {
+        List<Edge> requestEdges = request.getEdges() == null ? List.of() : request.getEdges();
+        PathSelection selection = reconstructFloydPathSafely(
+                s, t, nodes, next, firstEdge, requestEdges);
+        if (selection == null) {
             result.setFound(false);
             result.setPath(List.of());
             result.setMessage("No route available.");
-            return result;
+            return emptyComputation(result);
         }
 
         Map<String, Long> distance = new HashMap<>();
         distance.put(request.getDestination(), dist[s][t]);
 
         Map<String, String> previous = new HashMap<>();
-        for (int i = 0; i < path.size() - 1; i++) {
-            previous.put(path.get(i + 1), path.get(i));
+        Map<String, EdgeRef> previousEdges = new HashMap<>();
+        for (int i = 0; i < selection.nodes().size() - 1; i++) {
+            previous.put(selection.nodes().get(i + 1), selection.nodes().get(i));
+            previousEdges.put(selection.nodes().get(i + 1), selection.edges().get(i));
         }
 
-        RouteResult finished = finishLong(result, previous, distance, new LinkedHashSet<>(nodes));
-        finished.setVisitedNodes(n * n); // all-pairs matrix cells evaluated
+        RouteComputation finished = finishLong(
+                result, previous, previousEdges, distance, new LinkedHashSet<>(nodes), request);
+        finished.result().setVisitedNodes(n * n); // all-pairs matrix cells evaluated
         return finished;
     }
 
+    // Retained for reflective compatibility tests.
+    @SuppressWarnings("unused")
     private static List<String> reconstructFloydPathSafely(
             int source,
             int target,
             List<String> nodes,
             int[][] next) {
+
+        PathSelection selection = reconstructFloydPathSafely(
+                source, target, nodes, next, null, List.of());
+        return selection == null ? null : selection.nodes();
+    }
+
+    private static PathSelection reconstructFloydPathSafely(
+            int source,
+            int target,
+            List<String> nodes,
+            int[][] next,
+            EdgeRef[][] firstEdges,
+            List<Edge> requestEdges) {
 
         int n = nodes.size();
         if (source < 0 || source >= n || target < 0 || target >= n) {
@@ -1155,10 +1447,11 @@ public class RoutingService {
         }
 
         if (source == target) {
-            return List.of(nodes.get(source));
+            return new PathSelection(List.of(nodes.get(source)), List.of());
         }
 
         List<String> path = new ArrayList<>();
+        List<EdgeRef> edges = new ArrayList<>();
         Set<Integer> seen = new HashSet<>();
         int current = source;
 
@@ -1169,9 +1462,23 @@ public class RoutingService {
 
             path.add(nodes.get(current));
             if (current == target) {
-                return path;
+                return new PathSelection(path, edges);
             }
-            current = next[current][target];
+
+            int nextNode = next[current][target];
+            if (nextNode < 0 || nextNode >= n) {
+                return null;
+            }
+
+            if (firstEdges != null) {
+                EdgeRef edgeRef = firstEdges[current][target];
+                if (!isValidTransition(
+                        nodes.get(current), nodes.get(nextNode), edgeRef, requestEdges)) {
+                    return null;
+                }
+                edges.add(edgeRef);
+            }
+            current = nextNode;
         }
     }
 }

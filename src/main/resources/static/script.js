@@ -30,6 +30,8 @@ let animFrames = [];
 let animIndex = 0;
 let animTimer = null;
 let lastResult = null;
+let lastYenResult = null;
+let lastComparisonResults = [];
 
 /* Autopilot / monitoring state */
 let scenarios = [];
@@ -37,7 +39,7 @@ let rerouteLog = [];
 let monitorTimer = null;
 
 /* Live analytics time-series (session) */
-let analyticsSeries = { utilization: [], latency: [] };
+let analyticsSeries = { utilization: [], latency: [], health: [] };
 
 
 /* =========================================================
@@ -45,11 +47,27 @@ let analyticsSeries = { utilization: [], latency: [] };
 ========================================================= */
 
 const ALGO_INFO = {
-    DIJKSTRA: { name: "Dijkstra's Algorithm", desc: "Greedy minimum-cost route with a priority queue." },
-    BFS: { name: "Breadth-First Search", desc: "Finds the route with the fewest hops." },
-    BELLMAN_FORD: { name: "Bellman-Ford", desc: "Relaxation-based; handles weighted graphs." },
-    A_STAR: { name: "A* Search", desc: "Heuristic-guided search for faster exploration." },
-    FLOYD_WARSHALL: { name: "Floyd-Warshall", desc: "Computes all-pairs shortest paths." }
+    DIJKSTRA: { name: "Dijkstra's Algorithm", desc: "Greedy minimum-cost route with a priority queue.", type: "Single path", complexity: "O(E log V)", icon: "route", tag: "Minimum cost" },
+    BFS: { name: "Breadth-First Search", desc: "Finds the route with the fewest hops.", type: "Single path", complexity: "O(V + E)", icon: "diagram-project", tag: "Fewest hops" },
+    BELLMAN_FORD: { name: "Bellman-Ford", desc: "Relaxation-based routing for weighted graphs.", type: "Single path", complexity: "O(V · E)", icon: "arrows-turn-down", tag: "Weighted" },
+    A_STAR: { name: "A* Search", desc: "Heuristic-guided search for focused exploration.", type: "Single path", complexity: "O(E log V)", icon: "crosshairs", tag: "Guided search" },
+    FLOYD_WARSHALL: { name: "Floyd-Warshall", desc: "Computes shortest paths across all node pairs.", type: "Single path", complexity: "O(V³)", icon: "table-cells", tag: "All pairs" },
+    YEN: { name: "Yen's K-Shortest Paths", desc: "Ranks loop-free alternatives by total cost.", type: "K paths", complexity: "Yen search", icon: "list-ol", tag: "Alternatives" }
+};
+
+const PAGE_TITLES = {
+    dashboard: "Overview",
+    "add-edge": "Network Builder",
+    graph: "Network Topology",
+    "shortest-path": "Routing Algorithms",
+    traffic: "Traffic Simulation",
+    failure: "Network Monitoring",
+    autopilot: "Autopilot",
+    analytics: "Analytics",
+    history: "Routing History",
+    saved: "Saved Graphs",
+    settings: "Settings",
+    about: "About"
 };
 
 
@@ -71,7 +89,19 @@ document.addEventListener("DOMContentLoaded", function () {
     renderDashboardGraph();
     renderRouteGraph();
 
+    const source = document.getElementById("source");
+    const destination = document.getElementById("destination");
+    if (source && destination && source.value === destination.value && nodes.length > 1) {
+        destination.value = nodes[nodes.length - 1];
+    }
+
+    renderAlgorithmCatalogs();
+    syncRouteControls();
+    syncDashboardControls();
+    setupClock();
     refreshHealthIndicator();
+    renderDashboardActivity();
+    renderMonitorSummary();
     loadSavedList();
     loadScenarios();
 });
@@ -85,20 +115,27 @@ function toggleTheme() {
 
     const isDark = document.body.classList.toggle("dark");
     localStorage.setItem("rs-theme", isDark ? "dark" : "light");
-
-    const icon = document.querySelector("#themeToggle i");
-    if (icon) {
-        icon.className = isDark ? "fa-solid fa-sun" : "fa-solid fa-moon";
-    }
+    updateThemeIcon(isDark);
+    updateSettingsState();
 }
 
 function applyStoredTheme() {
 
-    if (localStorage.getItem("rs-theme") === "dark") {
-        document.body.classList.add("dark");
-        const icon = document.querySelector("#themeToggle i");
-        if (icon) icon.className = "fa-solid fa-sun";
-    }
+    const isDark = localStorage.getItem("rs-theme") !== "light";
+    document.body.classList.toggle("dark", isDark);
+    updateThemeIcon(isDark);
+}
+
+function updateThemeIcon(isDark) {
+
+    const icon = document.querySelector("#themeToggle i");
+    if (icon) icon.className = isDark ? "fa-solid fa-sun" : "fa-solid fa-moon";
+
+    const button = document.getElementById("themeToggle");
+    if (button) button.title = isDark ? "Switch to light mode" : "Switch to dark mode";
+
+    const label = document.getElementById("settingsThemeLabel");
+    if (label) label.textContent = isDark ? "Dark NOC theme" : "Light operations theme";
 }
 
 
@@ -110,8 +147,35 @@ const menuButton = document.getElementById("menuBtn");
 
 if (menuButton) {
     menuButton.addEventListener("click", function () {
-        document.getElementById("sidebar").classList.toggle("open");
+        if (window.innerWidth <= 1024) {
+            const sidebar = document.getElementById("sidebar");
+            const backdrop = document.getElementById("sidebarBackdrop");
+            const open = sidebar ? sidebar.classList.toggle("open") : false;
+            if (backdrop) backdrop.classList.toggle("open", open);
+        } else {
+            document.body.classList.toggle("sidebar-collapsed");
+        }
     });
+}
+
+function closeSidebar() {
+
+    const sidebar = document.getElementById("sidebar");
+    const backdrop = document.getElementById("sidebarBackdrop");
+    if (sidebar) sidebar.classList.remove("open");
+    if (backdrop) backdrop.classList.remove("open");
+}
+
+function setupClock() {
+
+    const clock = document.getElementById("systemClock");
+    if (!clock) return;
+
+    const update = () => {
+        clock.textContent = new Date().toLocaleTimeString("en-GB", { hour12: false });
+    };
+    update();
+    setInterval(update, 1000);
 }
 
 
@@ -127,25 +191,60 @@ function showPage(pageId) {
     if (page) page.classList.add("active");
 
     document.querySelectorAll(".nav-item").forEach(item => {
-        item.classList.toggle("active", item.dataset.page === pageId);
+        item.classList.toggle("active", item.dataset.page === pageId && !item.dataset.section);
     });
 
-    const sidebar = document.getElementById("sidebar");
-    if (sidebar) sidebar.classList.remove("open");
+    const title = document.getElementById("topbarPageTitle");
+    if (title) title.textContent = PAGE_TITLES[pageId] || "Network Operations";
+    document.title = `${PAGE_TITLES[pageId] || "Network Operations"} · NetOps Console`;
+
+    closeSidebar();
+    window.scrollTo({ top: 0, behavior: "smooth" });
 
     renderNodeControls();
     renderEdgeTable();
     renderHistory();
     updateStatistics();
+    syncRouteControls();
+    syncDashboardControls();
+    renderDashboardActivity();
+    renderMonitorSummary();
+    updateSettingsState();
 
     if (pageId === "graph") renderNetworkGraph();
     if (pageId === "dashboard") { renderDashboardGraph(); refreshHealthIndicator(); }
-    if (pageId === "shortest-path") renderRouteGraph();
+    if (pageId === "shortest-path") renderRouteGraph(lastResult ? lastResult.path : []);
     if (pageId === "traffic") renderTrafficTable();
     if (pageId === "failure") { renderFailureLists(); renderNetworkGraph(); }
     if (pageId === "autopilot") initAutopilot();
     if (pageId === "analytics") loadAnalytics();
     if (pageId === "saved") loadSavedList();
+}
+
+function showRoutingSection(sectionId) {
+
+    showPage("shortest-path");
+
+    document.querySelectorAll(".nav-item").forEach(item => {
+        item.classList.toggle("active", item.dataset.section === sectionId);
+    });
+
+    const title = document.getElementById("topbarPageTitle");
+    if (title) title.textContent = sectionId === "compareCard" ? "Route Comparison" : "K-Shortest Paths";
+
+    setTimeout(() => {
+        const target = document.getElementById(sectionId);
+        if (target && !target.classList.contains("hidden")) {
+            target.scrollIntoView({ behavior: "smooth", block: "start" });
+            return;
+        }
+
+        const control = document.getElementById(sectionId === "compareCard" ? "compareBtn" : "yenBtn");
+        if (control) control.scrollIntoView({ behavior: "smooth", block: "center" });
+        showToast(sectionId === "compareCard"
+            ? "Use Compare All Algorithms to populate this view."
+            : "Choose K and run Yen's algorithm to populate this view.");
+    }, 120);
 }
 
 
@@ -159,14 +258,130 @@ function currentAlgorithm() {
 }
 
 function onAlgorithmChange() {
+    selectAlgorithm(currentAlgorithm());
+}
 
-    const algo = currentAlgorithm();
+function selectAlgorithm(algo) {
+
+    if (algo === "YEN") {
+        showRoutingSection("yenCard");
+        return;
+    }
+
     const info = ALGO_INFO[algo] || ALGO_INFO.DIJKSTRA;
+    const globalSelect = document.getElementById("globalAlgorithm");
+    const routeSelect = document.getElementById("routeAlgorithm");
+    const dashboardSelect = document.getElementById("dashboardAlgorithm");
+
+    if (globalSelect) globalSelect.value = algo;
+    if (routeSelect) routeSelect.value = algo;
+    if (dashboardSelect) dashboardSelect.value = algo;
 
     const name = document.getElementById("algoInfoName");
     const desc = document.getElementById("algoInfoDesc");
     if (name) name.textContent = info.name;
     if (desc) desc.textContent = info.desc;
+
+    document.querySelectorAll(".algorithm-tile").forEach(tile => {
+        tile.classList.toggle("active", tile.dataset.algo === algo);
+    });
+}
+
+function renderAlgorithmCatalogs() {
+
+    const markup = Object.keys(ALGO_INFO).map(key => {
+        const info = ALGO_INFO[key];
+        return `
+            <button class="algorithm-tile ${key === currentAlgorithm() ? "active" : ""}" data-algo="${key}" onclick="selectAlgorithm('${key}')">
+                <i class="fa-solid fa-${info.icon}"></i>
+                <span class="algo-type">${escapeHtml(info.type)}</span>
+                <strong>${escapeHtml(info.name)}</strong>
+                <small>${escapeHtml(info.desc)}</small>
+                <span class="algo-meta"><span>${escapeHtml(info.tag)}</span><span>${escapeHtml(info.complexity)}</span></span>
+            </button>
+        `;
+    }).join("");
+
+    const dashboardCatalog = document.getElementById("algorithmCatalog");
+    const routeCatalog = document.getElementById("routeAlgorithmCatalog");
+    if (dashboardCatalog) dashboardCatalog.innerHTML = markup;
+    if (routeCatalog) routeCatalog.innerHTML = markup;
+}
+
+function syncRouteControls() {
+
+    const routeSelect = document.getElementById("routeAlgorithm");
+    const routeTraffic = document.getElementById("routeTrafficToggle");
+    const globalTraffic = document.getElementById("useTrafficToggle");
+    if (routeSelect) routeSelect.value = currentAlgorithm();
+    if (routeTraffic) routeTraffic.checked = useTraffic;
+    if (globalTraffic) globalTraffic.checked = useTraffic;
+}
+
+function syncDashboardControls() {
+
+    populateDashboardSelect("dashboardSource", "source");
+    populateDashboardSelect("dashboardDestination", "destination");
+
+    const algorithm = document.getElementById("dashboardAlgorithm");
+    const traffic = document.getElementById("dashboardTrafficToggle");
+    if (algorithm) algorithm.value = currentAlgorithm();
+    if (traffic) traffic.checked = useTraffic;
+}
+
+function populateDashboardSelect(id, sourceId) {
+
+    const select = document.getElementById(id);
+    const source = document.getElementById(sourceId);
+    if (!select || !source) return;
+
+    const oldValue = source.value;
+    select.innerHTML = "";
+    nodes.forEach(node => {
+        const option = document.createElement("option");
+        option.value = node;
+        option.textContent = node;
+        select.appendChild(option);
+    });
+    if (nodes.includes(oldValue)) select.value = oldValue;
+}
+
+function toggleRouteTraffic(enabled) {
+
+    useTraffic = !!enabled;
+    syncRouteControls();
+    syncDashboardControls();
+    renderNetworkGraph();
+    renderDashboardGraph();
+    renderRouteGraph();
+    renderTrafficTable();
+    refreshHealthIndicator();
+    showToast(useTraffic ? "Traffic-aware routing enabled" : "Traffic-aware routing disabled");
+}
+
+function toggleDashboardTraffic(enabled) {
+    toggleRouteTraffic(enabled);
+}
+
+async function runDashboardRoute() {
+
+    const source = document.getElementById("dashboardSource");
+    const destination = document.getElementById("dashboardDestination");
+    const algorithm = document.getElementById("dashboardAlgorithm");
+    const mainSource = document.getElementById("source");
+    const mainDestination = document.getElementById("destination");
+
+    if (!source || !destination || !algorithm || !mainSource || !mainDestination) return;
+    if (!source.value || !destination.value || source.value === destination.value) {
+        showToast("Choose two different nodes");
+        return;
+    }
+
+    mainSource.value = source.value;
+    mainDestination.value = destination.value;
+    selectAlgorithm(algorithm.value);
+    showPage("shortest-path");
+    await findPath();
 }
 
 
@@ -334,12 +549,6 @@ function addEdge() {
         return;
     }
 
-    const duplicate = edges.some(edge => edge.source === source && edge.destination === destination);
-    if (duplicate) {
-        showEdgeMessage("This edge already exists.", "error");
-        return;
-    }
-
     edges.push({
         source: source,
         destination: destination,
@@ -446,6 +655,7 @@ function toggleDirected() {
     renderNetworkGraph();
     renderDashboardGraph();
     renderRouteGraph();
+    updateStatistics();
     refreshHealthIndicator();
 
     showToast(directed ? "Directed mode" : "Undirected mode");
@@ -690,10 +900,16 @@ async function findPath() {
     if (!source || !destination) return;
 
     if (source === destination) {
-        renderResult({
-            found: true, path: [source], cost: 0, hops: 0,
+        const data = {
+            found: true, source, destination, path: [source], cost: 0, hops: 0,
             algorithm: currentAlgorithm(), executionTimeMs: 0, animation: []
-        });
+        };
+        lastResult = data;
+        animFrames = [];
+        animIndex = 0;
+        renderResult(data);
+        renderRouteGraph([source]);
+        updateStepCounter();
         return;
     }
 
@@ -713,6 +929,14 @@ async function findPath() {
     setLoading(button, result, false);
 
     if (!data || !data.found) {
+
+        lastResult = null;
+        animFrames = [];
+        animIndex = 0;
+        stopAutoPlay();
+        const decisionCard = document.getElementById("decisionCard");
+        if (decisionCard) decisionCard.classList.add("hidden");
+        updateStepCounter();
 
         result.className = "result";
         result.innerHTML = `
@@ -759,7 +983,7 @@ function setLoading(button, result, loading) {
             <p>${escapeHtml((ALGO_INFO[currentAlgorithm()] || ALGO_INFO.DIJKSTRA).name)} is processing your network.</p>
         `;
     } else {
-        button.innerHTML = `<i class="fa-solid fa-route"></i> Find Shortest Path`;
+        button.innerHTML = `<i class="fa-solid fa-route"></i> Calculate optimal route`;
     }
 }
 
@@ -773,31 +997,42 @@ function renderResult(data) {
     const result = document.getElementById("result");
     if (!result) return;
 
-    const algoKey = (data.algorithm || currentAlgorithm());
+    const algoKey = data.algorithm || currentAlgorithm();
     const algoName = (ALGO_INFO[algoKey] || ALGO_INFO.DIJKSTRA).name;
-
-    result.className = "result success";
-
     const m = data.metrics || localRouteMetrics(data.path || []);
+    const traffic = (m.trafficLevel || "LOW").toUpperCase();
+
+    result.className = "result success route-result";
 
     result.innerHTML = `
-        <div class="result-icon"><i class="fa-solid fa-route"></i></div>
-        <h3>Optimal Route Found</h3>
-        <div class="result-path">${escapeHtml((data.path || []).join(" → "))}</div>
-
-        <div class="result-meta">
-            <span><b>Algorithm:</b> ${escapeHtml(algoName)}</span>
-            <span><b>Cost:</b> ${data.cost}</span>
-            <span><b>Hops:</b> ${data.hops}</span>
-            <span><b>Time:</b> ${formatMs(data.executionTimeMs)}</span>
+        <div class="result-heading">
+            <div>
+                <h3><i class="fa-solid fa-circle-check"></i> Optimal Route Found</h3>
+                <p>${escapeHtml(algoName)} · ${escapeHtml(data.source || "")} to ${escapeHtml(data.destination || "")}</p>
+            </div>
+            <span class="result-status">ROUTE FOUND</span>
         </div>
 
-        <div class="result-meta result-quality">
-            <span><b>Latency:</b> ${m.totalLatencyMs} ms</span>
-            <span><b>Capacity:</b> ${m.averageCapacity}%</span>
-            <span><b>Traffic:</b> ${escapeHtml(m.trafficLevel)}</span>
+        <div class="result-path route-path-nodes">
+            ${routePathNodesHtml(data.path || [])}
+        </div>
+
+        <div class="result-cost"><i class="fa-solid fa-coins"></i>&nbsp; Total cost: ${escapeHtml(data.cost)}</div>
+
+        <div class="route-metrics">
+            <div class="route-metric accent"><span>Algorithm</span><strong>${escapeHtml(algoName)}</strong></div>
+            <div class="route-metric"><span>Hops</span><strong>${escapeHtml(data.hops)}</strong></div>
+            <div class="route-metric"><span>Execution time</span><strong>${formatMs(data.executionTimeMs)}</strong></div>
+            <div class="route-metric"><span>Latency</span><strong>${escapeHtml(m.totalLatencyMs || 0)} ms</strong></div>
+            <div class="route-metric"><span>Bottleneck</span><strong>${escapeHtml(m.bottleneckCapacity || 0)} Mbps</strong></div>
+            <div class="route-metric success"><span>Utilization</span><strong>${escapeHtml(m.averageCapacity || 0)}%</strong></div>
+            <div class="route-metric ${traffic === "HIGH" ? "danger" : traffic === "MEDIUM" ? "warning" : "success"}"><span>Traffic level</span><strong>${escapeHtml(traffic)}</strong></div>
+            <div class="route-metric"><span>Visited nodes</span><strong>${escapeHtml(data.visitedNodes != null ? data.visitedNodes : "-")}</strong></div>
         </div>
     `;
+
+    const badge = document.getElementById("resultAlgorithmBadge");
+    if (badge) badge.textContent = algoKey;
 
     const status = document.getElementById("animStatus");
     if (status && animFrames.length) {
@@ -805,6 +1040,75 @@ function renderResult(data) {
     }
 
     renderDecision(data, m);
+}
+
+function routePathNodesHtml(path) {
+
+    return path.map((node, index) => `
+        ${index > 0 ? '<span class="path-arrow"><i class="fa-solid fa-arrow-right"></i></span>' : ""}
+        <span class="path-node">${escapeHtml(node)}</span>
+    `).join("");
+}
+
+function clearRouteResults() {
+
+    stopAutoPlay();
+    lastResult = null;
+    lastYenResult = null;
+    lastComparisonResults = [];
+    animFrames = [];
+    animIndex = 0;
+
+    const result = document.getElementById("result");
+    if (result) {
+        result.className = "result empty";
+        result.innerHTML = `
+            <div class="result-icon"><i class="fa-solid fa-route"></i></div>
+            <h3>Ready to Calculate</h3>
+            <p>Select two nodes and run an algorithm to inspect route metrics.</p>
+        `;
+    }
+
+    ["decisionCard", "compareCard", "yenCard"].forEach(id => {
+        const card = document.getElementById(id);
+        if (card) card.classList.add("hidden");
+    });
+
+    const compareBody = document.getElementById("compareTableBody");
+    const yenBody = document.getElementById("yenResults");
+    const compareSummary = document.getElementById("compareSummary");
+    if (compareBody) compareBody.innerHTML = "";
+    if (yenBody) yenBody.innerHTML = "";
+    if (compareSummary) compareSummary.innerHTML = "";
+
+    const badge = document.getElementById("resultAlgorithmBadge");
+    if (badge) badge.textContent = currentAlgorithm();
+
+    const status = document.getElementById("animStatus");
+    if (status) status.textContent = "Run a route to enable step-by-step animation.";
+
+    updateStepCounter();
+    renderRouteGraph();
+}
+
+function resetRouteControls() {
+
+    selectAlgorithm("DIJKSTRA");
+    useTraffic = false;
+
+    const source = document.getElementById("source");
+    const destination = document.getElementById("destination");
+    if (source) source.value = nodes[0] || "";
+    if (destination) destination.value = nodes[nodes.length - 1] || "";
+
+    syncRouteControls();
+    syncDashboardControls();
+    clearRouteResults();
+    renderNetworkGraph();
+    renderDashboardGraph();
+    renderTrafficTable();
+    refreshHealthIndicator();
+    showToast("Route controls reset");
 }
 
 
@@ -843,7 +1147,8 @@ function renderDecision(data, metrics) {
             <div class="metric-tile"><span>Route</span><strong>${escapeHtml((data.path || []).join(" → "))}</strong></div>
             <div class="metric-tile"><span>Total Cost</span><strong>${data.cost}</strong></div>
             <div class="metric-tile"><span>Latency</span><strong>${metrics.totalLatencyMs} ms</strong></div>
-            <div class="metric-tile"><span>Capacity</span><strong>${metrics.averageCapacity}%</strong></div>
+            <div class="metric-tile"><span>Bottleneck</span><strong>${metrics.bottleneckCapacity} Mbps</strong></div>
+            <div class="metric-tile"><span>Utilization</span><strong>${metrics.averageCapacity}%</strong></div>
         `;
     }
 
@@ -946,20 +1251,35 @@ async function compareAlgorithms() {
 
     const tbody = document.getElementById("compareTableBody");
     const card = document.getElementById("compareCard");
+    const summary = document.getElementById("compareSummary");
+    const list = Array.isArray(results) ? results.filter(r => r && r.algorithm !== "YEN") : [];
+    const found = list.filter(r => r && r.found);
+    lastComparisonResults = list;
+
+    const bestCost = found.length ? found.reduce((best, r) => r.cost < best.cost ? r : best) : null;
+    const fastest = found.length ? found.reduce((best, r) => Number(r.executionTimeMs || 0) < Number(best.executionTimeMs || 0) ? r : best) : null;
+    const fewestHops = found.length ? found.reduce((best, r) => r.hops < best.hops ? r : best) : null;
+
+    if (summary) {
+        summary.innerHTML = `
+            <div class="comparison-highlight"><span>Lowest total cost</span><strong>${bestCost ? escapeHtml((ALGO_INFO[bestCost.algorithm] || {}).name || bestCost.algorithm) + " · " + escapeHtml(bestCost.cost) : "No route available"}</strong></div>
+            <div class="comparison-highlight"><span>Fastest execution</span><strong>${fastest ? escapeHtml((ALGO_INFO[fastest.algorithm] || {}).name || fastest.algorithm) + " · " + formatMs(fastest.executionTimeMs) : "No route available"}</strong></div>
+            <div class="comparison-highlight"><span>Fewest hops</span><strong>${fewestHops ? escapeHtml((ALGO_INFO[fewestHops.algorithm] || {}).name || fewestHops.algorithm) + " · " + escapeHtml(fewestHops.hops) + " hops" : "No route available"}</strong></div>
+        `;
+    }
 
     if (tbody) {
-
         tbody.innerHTML = "";
 
-        (results || []).forEach(r => {
-
+        list.forEach(r => {
             const info = ALGO_INFO[r.algorithm] || { name: r.algorithm };
             const row = document.createElement("tr");
+            row.className = `${bestCost && r === bestCost ? "compare-row-best" : ""} ${fastest && r === fastest ? "compare-row-fastest" : ""}`.trim();
 
             row.innerHTML = `
                 <td><strong>${escapeHtml(info.name)}</strong></td>
                 <td class="path-text">${r.found ? escapeHtml((r.path || []).join(" → ")) : "No route"}</td>
-                <td>${r.found ? r.cost : "-"}</td>
+                <td>${r.found ? `<span class="cost-badge">${escapeHtml(r.cost)}</span>` : "-"}</td>
                 <td>${r.found ? r.hops : "-"}</td>
                 <td>${r.visitedNodes != null ? r.visitedNodes : "-"}</td>
                 <td>${formatMs(r.executionTimeMs)}</td>
@@ -970,7 +1290,113 @@ async function compareAlgorithms() {
     }
 
     if (card) card.classList.remove("hidden");
+    renderDashboardActivity();
     showToast("Comparison ready");
+}
+
+
+async function findYenPaths() {
+
+    const sourceElement = document.getElementById("source");
+    const destinationElement = document.getElementById("destination");
+    const kElement = document.getElementById("yenK");
+    const card = document.getElementById("yenCard");
+    const summary = document.getElementById("yenSummary");
+    const body = document.getElementById("yenResults");
+
+    if (!sourceElement || !destinationElement || !kElement || !body) return;
+    if (!sourceElement.value || !destinationElement.value) {
+        showToast("Select source and destination first");
+        return;
+    }
+
+    const k = Number(kElement.value);
+    if (!Number.isInteger(k) || k < 1 || k > 100) {
+        showToast("K must be an integer between 1 and 100");
+        return;
+    }
+
+    if (card) card.classList.remove("hidden");
+    if (summary) summary.textContent = `Calculating up to ${k} loop-free paths…`;
+    body.innerHTML = `<div class="loading-state"><i class="fa-solid fa-spinner fa-spin"></i> Calculating loop-free alternatives…</div>`;
+
+    try {
+        const data = await apiPost(
+            `/api/routing/k-shortest-paths/${k}`,
+            buildRequest(sourceElement.value, destinationElement.value, "YEN")
+        );
+        lastYenResult = data;
+        renderYenResults(data);
+    } catch (err) {
+        console.error(err);
+        lastYenResult = null;
+        if (summary) summary.textContent = "K-shortest paths require the Spring Boot backend.";
+        body.innerHTML = `<div class="error-state">Backend unavailable. Start the application to use Yen's algorithm.</div>`;
+        showToast("K-shortest paths require the backend");
+    }
+}
+
+function renderYenResults(data) {
+
+    const summary = document.getElementById("yenSummary");
+    const body = document.getElementById("yenResults");
+    if (!body) return;
+
+    const paths = (data && Array.isArray(data.paths)) ? data.paths : [];
+    if (summary) {
+        summary.textContent = data && data.message
+            ? data.message
+            : "Loop-free alternatives ordered by total cost.";
+    }
+
+    if (!paths.length) {
+        body.innerHTML = `<div class="loading-state">${escapeHtml((data && data.message) || "No loop-free route found.")}</div>`;
+        return;
+    }
+
+    body.innerHTML = paths.map((path, index) => {
+        const metrics = path.metrics || {};
+        return `
+            <article class="yen-card ${index === 0 ? "best" : ""}" data-yen-index="${index}">
+                <div class="yen-rank">${index + 1}</div>
+                <div>
+                    <div class="yen-card-head">
+                        <span class="yen-path">${escapeHtml((path.path || []).join(" → "))}</span>
+                        ${index === 0 ? '<span class="yen-best-badge">BEST ROUTE</span>' : ""}
+                    </div>
+                    <div class="yen-metrics">
+                        <span>Cost <b>${escapeHtml(path.cost)}</b></span>
+                        <span>Hops <b>${escapeHtml(path.hops)}</b></span>
+                        <span>Latency <b>${escapeHtml(metrics.totalLatencyMs || 0)} ms</b></span>
+                        <span>Bottleneck <b>${escapeHtml(metrics.bottleneckCapacity || 0)} Mbps</b></span>
+                        <span>Utilization <b>${escapeHtml(metrics.averageCapacity || 0)}%</b></span>
+                        ${trafficBadge(metrics.trafficLevel || "LOW")}
+                    </div>
+                </div>
+                <button class="btn secondary small" onclick="visualizeYenPath(${index})">
+                    <i class="fa-solid fa-eye"></i> Visualize
+                </button>
+            </article>
+        `;
+    }).join("");
+
+    renderDashboardActivity();
+}
+
+function visualizeYenPath(index) {
+
+    if (!lastYenResult || !Array.isArray(lastYenResult.paths) || !lastYenResult.paths[index]) return;
+
+    const path = lastYenResult.paths[index].path || [];
+    renderRouteGraph(path);
+
+    document.querySelectorAll(".yen-card").forEach(card => {
+        card.classList.toggle("selected", Number(card.dataset.yenIndex) === index);
+    });
+
+    const graph = document.querySelector(".route-graph-card");
+    if (graph) graph.scrollIntoView({ behavior: "smooth", block: "center" });
+    showToast(`Visualizing alternative rank ${index + 1}`);
 }
 
 
@@ -1077,15 +1503,7 @@ function updateStepCounter() {
 function toggleTrafficMode() {
 
     const toggle = document.getElementById("useTrafficToggle");
-    useTraffic = toggle ? toggle.checked : false;
-
-    renderNetworkGraph();
-    renderDashboardGraph();
-    renderRouteGraph();
-    renderTrafficTable();
-    refreshHealthIndicator();
-
-    showToast(useTraffic ? "Traffic-aware routing ON" : "Traffic-aware routing OFF");
+    toggleRouteTraffic(toggle ? toggle.checked : false);
 }
 
 function renderTrafficTable() {
@@ -1284,9 +1702,9 @@ async function recalculateAfterFailure() {
         alertBox.classList.remove("hidden");
 
         if (data.found) {
-            alertText.textContent = `⚠️ Failure detected · 🔄 Route recalculated: ${data.path.join(" → ")} (cost ${data.cost})`;
+            alertText.textContent = `Failure detected · Route recalculated: ${data.path.join(" → ")} (cost ${data.cost})`;
         } else {
-            alertText.textContent = "⚠️ Failure isolated the network — no alternate route is available.";
+            alertText.textContent = "Failure isolated the network — no alternate route is available.";
         }
     }
 
@@ -1428,8 +1846,8 @@ function renderHealthScore(a) {
     }
 
     if (statusText) {
-        const icon = status === "Healthy" ? "🟢" : status === "Warning" ? "🟡" : "🔴";
-        statusText.textContent = `${icon} ${status}`;
+        const icon = status === "Healthy" ? "fa-circle-check" : status === "Warning" ? "fa-triangle-exclamation" : "fa-circle-xmark";
+        statusText.innerHTML = `<i class="fa-solid ${icon}"></i> ${escapeHtml(status)}`;
         statusText.className = `health-status-text ${status.toLowerCase()}`;
     }
 
@@ -1456,15 +1874,20 @@ function recordAnalytics(a) {
 
     analyticsSeries.utilization.push(a.utilization || 0);
     analyticsSeries.latency.push(a.averageLatency || 0);
+    analyticsSeries.health.push(a.healthScore != null ? a.healthScore : computeLocalAnalytics().healthScore);
 
     if (analyticsSeries.utilization.length > 30) {
         analyticsSeries.utilization = analyticsSeries.utilization.slice(-30);
         analyticsSeries.latency = analyticsSeries.latency.slice(-30);
+        analyticsSeries.health = analyticsSeries.health.slice(-30);
     }
 
-    drawSparkline("chartTraffic", analyticsSeries.utilization, "#3b82f6", 100);
-    drawSparkline("chartLatency", analyticsSeries.latency, "#f59e0b",
+    drawSparkline("chartTraffic", analyticsSeries.utilization, "#22d3ee", 100);
+    drawSparkline("chartLatency", analyticsSeries.latency, "#fbbf24",
         Math.max(10, ...analyticsSeries.latency));
+    drawSparkline("chartHealth", analyticsSeries.health, "#34d399", 100);
+    drawAlgorithmChart();
+    renderDashboardHealth(a);
 }
 
 function drawSparkline(canvasId, data, color, maxHint) {
@@ -1503,6 +1926,65 @@ function drawSparkline(canvasId, data, color, maxHint) {
     ctx.beginPath();
     ctx.arc(lastX, lastY, 3, 0, Math.PI * 2);
     ctx.fill();
+}
+
+function drawAlgorithmChart() {
+
+    const canvas = document.getElementById("chartAlgorithms");
+    const empty = document.getElementById("chartAlgorithmsEmpty");
+    if (!canvas || !canvas.getContext) return;
+
+    const samples = routingHistory.filter(item => Number.isFinite(Number(item.executionTimeMs)));
+    if (!samples.length) {
+        if (empty) empty.classList.remove("hidden");
+        const ctx = canvas.getContext("2d");
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        return;
+    }
+
+    if (empty) empty.classList.add("hidden");
+
+    const grouped = {};
+    samples.forEach(item => {
+        const key = item.algorithm || "Unknown";
+        if (!grouped[key]) grouped[key] = [];
+        grouped[key].push(Number(item.executionTimeMs) || 0);
+    });
+
+    const data = Object.keys(grouped).map(label => ({
+        label,
+        value: grouped[label].reduce((sum, value) => sum + value, 0) / grouped[label].length
+    }));
+
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width, h = canvas.height, pad = 22;
+    const max = Math.max(0.01, ...data.map(d => d.value)) * 1.2;
+    const slot = (w - pad * 2) / data.length;
+    const barWidth = Math.min(42, slot * 0.52);
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.strokeStyle = "rgba(120,130,150,0.18)";
+    ctx.beginPath();
+    ctx.moveTo(pad, h - pad);
+    ctx.lineTo(w - pad, h - pad);
+    ctx.stroke();
+
+    data.forEach((item, index) => {
+        const x = pad + slot * index + (slot - barWidth) / 2;
+        const barHeight = Math.max(3, (item.value / max) * (h - pad * 2));
+        const y = h - pad - barHeight;
+        const gradient = ctx.createLinearGradient(0, y, 0, h - pad);
+        gradient.addColorStop(0, "#67e8f9");
+        gradient.addColorStop(1, "#2563eb");
+        ctx.fillStyle = gradient;
+        ctx.fillRect(x, y, barWidth, barHeight);
+        ctx.fillStyle = "#8fa4bd";
+        ctx.font = "9px Inter, Arial, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(item.label.length > 13 ? `${item.label.slice(0, 12)}…` : item.label, x + barWidth / 2, h - 7);
+        ctx.fillStyle = "#cbd8e8";
+        ctx.fillText(`${item.value.toFixed(2)} ms`, x + barWidth / 2, Math.max(11, y - 5));
+    });
 }
 
 function renderHealth(a) {
@@ -1565,6 +2047,8 @@ function refreshHealthIndicator() {
     const a = computeLocalAnalytics();
     renderHealth(a);
     updateHealthIndicator(a);
+    renderDashboardHealth(a);
+    renderMonitorSummary(a);
 }
 
 function updateHealthIndicator(a) {
@@ -1577,9 +2061,148 @@ function updateHealthIndicator(a) {
 
     const key = (a.health || "HEALTHY").toLowerCase();
     if (dot) dot.className = `status-dot ${key}`;
+    if (status) status.className = `system-status ${key}`;
     if (text) text.textContent =
         a.health === "CRITICAL" ? "Network Critical" :
             a.health === "WARNING" ? "Network Warning" : "Network Healthy";
+}
+
+function renderDashboardHealth(a) {
+
+    a = a || computeLocalAnalytics();
+    const key = (a.health || "HEALTHY").toLowerCase();
+    const score = a.healthScore != null ? a.healthScore : computeLocalAnalytics().healthScore;
+    const body = document.getElementById("dashboardHealthBody");
+
+    if (body) {
+        body.innerHTML = `
+            <div class="pulse-overview ${key}">
+                <div class="pulse-score"><strong>${score}%</strong><span>Health score</span></div>
+                <div class="pulse-copy">
+                    <strong>${key === "critical" ? "Network Critical" : key === "warning" ? "Network Warning" : "Network Healthy"}</strong>
+                    <p>${escapeHtml(a.message || a.healthMessage || "All links operating normally.")}</p>
+                    <div class="pulse-bar"><span style="width:${Math.max(0, Math.min(100, score))}%"></span></div>
+                </div>
+            </div>
+            <div class="pulse-grid">
+                <div class="pulse-item"><span>Healthy links</span><strong>${a.healthyLinks || 0}</strong></div>
+                <div class="pulse-item"><span>Congested</span><strong>${a.congestedLinks || 0}</strong></div>
+                <div class="pulse-item"><span>Avg latency</span><strong>${a.averageLatency || 0} ms</strong></div>
+                <div class="pulse-item"><span>Utilization</span><strong>${a.utilization || 0}%</strong></div>
+            </div>
+        `;
+    }
+
+    const badge = document.getElementById("dashboardHealthBadge");
+    if (badge) {
+        badge.className = `health-pill ${key}`;
+        const icon = badge.querySelector("i");
+        const label = badge.querySelector("span");
+        if (icon) icon.className = `fa-solid ${key === "critical" ? "fa-circle-xmark" : key === "warning" ? "fa-triangle-exclamation" : "fa-circle-check"}`;
+        if (label) label.textContent = key === "critical" ? "Network critical" : key === "warning" ? "Network warning" : "Network healthy";
+    }
+}
+
+function renderDashboardActivity() {
+
+    const container = document.getElementById("dashboardActivity");
+    if (!container) return;
+
+    const items = [];
+
+    if (routingHistory.length) {
+        const latest = routingHistory[0];
+        items.push({
+            icon: "fa-route",
+            tone: "",
+            title: latest.algorithm || "Route calculated",
+            detail: (latest.path || []).join(" → ") || "Route result",
+            value: `Cost ${latest.cost}`
+        });
+    }
+
+    if (lastComparisonResults.length) {
+        items.push({
+            icon: "fa-scale-balanced",
+            tone: "",
+            title: "Algorithm comparison",
+            detail: `${lastComparisonResults.length} single-path algorithms evaluated`,
+            value: "Complete"
+        });
+    }
+
+    if (lastYenResult && Array.isArray(lastYenResult.paths) && lastYenResult.paths.length) {
+        items.push({
+            icon: "fa-list-ol",
+            tone: "",
+            title: "Yen alternatives",
+            detail: (lastYenResult.paths[0].path || []).join(" → "),
+            value: `${lastYenResult.paths.length} paths`
+        });
+    }
+
+    rerouteLog.slice(0, 2).forEach(event => {
+        items.push({
+            icon: event.trigger === "LINK_FAILURE" ? "fa-link-slash" : "fa-traffic-light",
+            tone: event.trigger === "LINK_FAILURE" ? "critical" : "warning",
+            title: event.trigger === "LINK_FAILURE" ? "Link failure reroute" : "Congestion reroute",
+            detail: `${event.oldPath} → ${event.newPath}`,
+            value: `Cost ${event.newCost}`
+        });
+    });
+
+    if (!items.length) {
+        container.innerHTML = `
+            <div class="activity-empty">
+                <i class="fa-solid fa-wave-square"></i>
+                <strong>No session activity yet</strong>
+                <p>Calculate a route or run a monitoring cycle to populate this feed.</p>
+            </div>
+        `;
+        return;
+    }
+
+    container.innerHTML = items.slice(0, 4).map(item => `
+        <div class="activity-item">
+            <span class="activity-icon ${item.tone}"><i class="fa-solid ${item.icon}"></i></span>
+            <span class="activity-copy"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.detail)}</small></span>
+            <span class="activity-value">${escapeHtml(item.value)}</span>
+        </div>
+    `).join("");
+}
+
+function renderMonitorSummary(a) {
+
+    a = a || computeLocalAnalytics();
+    const values = {
+        monitorHealthyLinks: a.healthyLinks || 0,
+        monitorFailedNodes: a.failedNodes || 0,
+        monitorFailedLinks: a.failedLinks || 0,
+        monitorCongestedLinks: a.congestedLinks || 0,
+        monitorRerouteEvents: rerouteLog.length
+    };
+
+    Object.keys(values).forEach(id => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = values[id];
+    });
+
+    const alertCount = (a.failedNodes || 0) + (a.failedLinks || 0) + (a.congestedLinks || 0);
+    const navCount = document.getElementById("navAlertCount");
+    if (navCount) {
+        navCount.textContent = alertCount;
+        navCount.classList.toggle("hidden", alertCount === 0);
+    }
+}
+
+function updateSettingsState() {
+
+    const directedState = document.getElementById("settingsDirectedState");
+    const traffic = document.getElementById("settingsTrafficState");
+    const theme = document.getElementById("settingsThemeLabel");
+    if (directedState) directedState.textContent = directed ? "Directed" : "Undirected";
+    if (traffic) traffic.textContent = useTraffic ? "Enabled" : "Disabled";
+    if (theme) theme.textContent = document.body.classList.contains("dark") ? "Dark NOC theme" : "Light operations theme";
 }
 
 
@@ -1627,7 +2250,8 @@ async function exportReport() {
     lines.push(`Current Route:      ${route}`);
     lines.push(`Total Cost:         ${lastResult && lastResult.found ? lastResult.cost : "-"}`);
     lines.push(`Latency:            ${metrics.totalLatencyMs} ms`);
-    lines.push(`Capacity:           ${metrics.averageCapacity}%`);
+    lines.push(`Bottleneck Capacity: ${metrics.bottleneckCapacity} Mbps`);
+    lines.push(`Utilization:        ${metrics.averageCapacity}%`);
     lines.push(`Traffic:            ${metrics.trafficLevel}`);
     lines.push("");
     lines.push(`Rerouting Events:   ${rerouteLog.length}`);
@@ -1649,6 +2273,7 @@ async function exportReport() {
         network: { nodes: nodes, edges: edges, failedNodes: failedNodes },
         analytics: a,
         currentRoute: lastResult,
+        yenPaths: lastYenResult,
         rerouteEvents: rerouteLog,
         routingHistory: routingHistory.slice(0, 20)
     }, "routing-report.json");
@@ -1891,9 +2516,8 @@ async function deleteSavedNetwork(id) {
 
 function updateSavedCount(count) {
 
-    // Dashboard "Saved Graphs" card (4th stat card strong element)
-    const cards = document.querySelectorAll(".stats-grid .stat-card strong");
-    if (cards.length >= 4) cards[3].textContent = count;
+    const saved = document.getElementById("savedGraphCount");
+    if (saved) saved.textContent = count;
 }
 
 
@@ -1992,7 +2616,23 @@ function drawGraph(svg, width, height, opts) {
 
     svg.innerHTML = "";
 
-    if (nodes.length === 0) return;
+    if (nodes.length === 0) {
+        const title = svgElement("text");
+        title.setAttribute("x", width / 2);
+        title.setAttribute("y", height / 2 - 8);
+        title.setAttribute("class", "graph-empty-title");
+        title.textContent = "No nodes in this network";
+
+        const subtitle = svgElement("text");
+        subtitle.setAttribute("x", width / 2);
+        subtitle.setAttribute("y", height / 2 + 16);
+        subtitle.setAttribute("class", "graph-empty-text");
+        subtitle.textContent = "Add a node from the Network Builder to begin.";
+
+        svg.appendChild(title);
+        svg.appendChild(subtitle);
+        return;
+    }
 
     const positions = createNodePositions(nodes, width, height);
 
@@ -2004,70 +2644,99 @@ function drawGraph(svg, width, height, opts) {
     const visitedSet = new Set(frame ? frame.visited || [] : []);
     const relaxedSet = new Set(frame ? frame.relaxedEdges || [] : []);
     const frontierSet = new Set(frame ? frame.frontier || [] : []);
+    const unreachableSet = new Set(frame ? frame.unreachableNodes || [] : []);
     const current = frame ? frame.currentNode : null;
 
-    /* Arrow marker defs */
+    const markerPrefix = `${svg.id || "graph"}-`;
     const defs = svgElement("defs");
-    defs.appendChild(makeMarker("arrow", "#94a3b8"));
-    defs.appendChild(makeMarker("arrow-highlight", "#5b21d6"));
+    defs.appendChild(makeMarker(`${markerPrefix}arrow`, "#42627f"));
+    defs.appendChild(makeMarker(`${markerPrefix}arrow-highlight`, "#22d3ee"));
+    defs.appendChild(makeMarker(`${markerPrefix}arrow-down`, "#7f3440"));
     svg.appendChild(defs);
 
-    /* Edges */
+    const edgeGroups = {};
+    edges.forEach(edge => {
+        const key = [edge.source, edge.destination].sort().join("::");
+        if (!edgeGroups[key]) edgeGroups[key] = [];
+        edgeGroups[key].push(edge);
+    });
+
+    /* Curved edges keep parallel and reciprocal links distinguishable. */
     edges.forEach(edge => {
 
         const start = positions[edge.source];
         const end = positions[edge.destination];
-
         if (!start || !end) return;
 
         const down = isEdgeDown(edge);
         const key = `${edge.source}=>${edge.destination}`;
         const relaxedKey = `${edge.source}->${edge.destination}`;
+        const groupKey = [edge.source, edge.destination].sort().join("::");
+        const group = edgeGroups[groupKey] || [edge];
+        const groupIndex = group.indexOf(edge);
+        const groupCount = group.length;
 
-        const isHighlighted = highlightSet.has(key);
+        const isHighlighted = highlightSet.has(key) || (!directed && highlightSet.has(`${edge.destination}=>${edge.source}`));
         const isRelaxed = relaxedSet.has(relaxedKey);
+        const adjusted = adjustLineForNodes(start.x, start.y, end.x, end.y, 29);
 
-        const adjusted = adjustLineForNodes(start.x, start.y, end.x, end.y, 28);
+        const dx = adjusted.x2 - adjusted.x1;
+        const dy = adjusted.y2 - adjusted.y1;
+        const distance = Math.sqrt(dx * dx + dy * dy) || 1;
+        const normalX = -dy / distance;
+        const normalY = dx / distance;
+        const curve = groupCount === 1 ? 12 : (groupIndex - (groupCount - 1) / 2) * 34;
+        const controlX = (adjusted.x1 + adjusted.x2) / 2 + normalX * curve;
+        const controlY = (adjusted.y1 + adjusted.y2) / 2 + normalY * curve;
 
-        const line = svgElement("line");
-        line.setAttribute("x1", adjusted.x1);
-        line.setAttribute("y1", adjusted.y1);
-        line.setAttribute("x2", adjusted.x2);
-        line.setAttribute("y2", adjusted.y2);
+        const path = svgElement("path");
+        path.setAttribute("d", `M ${adjusted.x1} ${adjusted.y1} Q ${controlX} ${controlY} ${adjusted.x2} ${adjusted.y2}`);
 
         let cls = "graph-edge";
-
         if (down) cls += " down";
         else if (isHighlighted) cls += " highlight";
         else if (isRelaxed) cls += " relaxed";
 
-        if (useTraffic && !down) {
+        if (useTraffic && !down && !isHighlighted) {
             cls += edge.trafficLevel === "HIGH"
                 ? " congested"
                 : edge.trafficLevel === "MEDIUM" ? " busy" : "";
         }
 
-        line.setAttribute("class", cls);
-
+        path.setAttribute("class", cls);
         if (directed) {
-            line.setAttribute("marker-end", isHighlighted ? "url(#arrow-highlight)" : "url(#arrow)");
+            const marker = down ? `${markerPrefix}arrow-down` : isHighlighted ? `${markerPrefix}arrow-highlight` : `${markerPrefix}arrow`;
+            path.setAttribute("marker-end", `url(#${marker})`);
         }
 
-        svg.appendChild(line);
+        const title = svgElement("title");
+        title.textContent = `${edge.source} → ${edge.destination} · cost ${useTraffic ? effectiveCost(edge) : edge.weight}${down ? " · offline" : ""}`;
+        path.appendChild(title);
+        svg.appendChild(path);
 
-        /* Weight label */
-        const midX = (start.x + end.x) / 2;
-        const midY = (start.y + end.y) / 2;
+        const labelX = 0.25 * adjusted.x1 + 0.5 * controlX + 0.25 * adjusted.x2;
+        const labelY = 0.25 * adjusted.y1 + 0.5 * controlY + 0.25 * adjusted.y2;
+        const labelText = String(useTraffic ? effectiveCost(edge) : edge.weight);
+        const labelWidth = Math.max(26, labelText.length * 7 + 14);
+
+        const labelBg = svgElement("rect");
+        labelBg.setAttribute("x", labelX - labelWidth / 2);
+        labelBg.setAttribute("y", labelY - 10);
+        labelBg.setAttribute("width", labelWidth);
+        labelBg.setAttribute("height", 20);
+        labelBg.setAttribute("rx", 5);
+        labelBg.setAttribute("class", "edge-label-bg");
+        svg.appendChild(labelBg);
 
         const label = svgElement("text");
-        label.setAttribute("x", midX);
-        label.setAttribute("y", midY - 8);
+        label.setAttribute("x", labelX);
+        label.setAttribute("y", labelY + 1);
         label.setAttribute("class", "edge-label");
-        label.textContent = useTraffic ? effectiveCost(edge) : edge.weight;
+        label.textContent = labelText;
         svg.appendChild(label);
     });
 
-    /* Nodes */
+    /* Nodes remain clickable and keyboard accessible. */
     nodes.forEach(node => {
 
         const position = positions[node];
@@ -2075,34 +2744,60 @@ function drawGraph(svg, width, height, opts) {
 
         const group = svgElement("g");
         group.style.cursor = "pointer";
+        group.setAttribute("role", "button");
+        group.setAttribute("tabindex", "0");
+        group.setAttribute("aria-label", `Inspect node ${node}`);
         group.addEventListener("click", () => openNodeModal(node));
-
-        const circle = svgElement("circle");
-        circle.setAttribute("cx", position.x);
-        circle.setAttribute("cy", position.y);
-        circle.setAttribute("r", "25");
+        group.addEventListener("keydown", event => {
+            if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                openNodeModal(node);
+            }
+        });
 
         const down = failedNodes.includes(node);
         const isPath = highlightPath.includes(node);
         const isCurrent = current === node;
         const isVisited = visitedSet.has(node);
         const isFrontier = frontierSet.has(node);
+        const isUnreachable = unreachableSet.has(node);
 
         let cls = "graph-node";
+        let haloClass = "node-halo";
 
-        if (down) cls += " failed";
+        if (down) { cls += " failed"; haloClass += " failed"; }
         else if (isCurrent) cls += " current";
-        else if (isPath) cls += " selected";
+        else if (isUnreachable) cls += " unreachable";
+        else if (isPath) { cls += " selected"; haloClass += " selected"; }
         else if (isVisited) cls += " visited";
         else if (isFrontier) cls += " frontier";
 
+        const halo = svgElement("circle");
+        halo.setAttribute("cx", position.x);
+        halo.setAttribute("cy", position.y);
+        halo.setAttribute("r", 34);
+        halo.setAttribute("class", haloClass);
+        group.appendChild(halo);
+
+        const circle = svgElement("circle");
+        circle.setAttribute("cx", position.x);
+        circle.setAttribute("cy", position.y);
+        circle.setAttribute("r", 25);
         circle.setAttribute("class", cls);
         group.appendChild(circle);
+
+        const statusDot = svgElement("circle");
+        statusDot.setAttribute("cx", position.x + 20);
+        statusDot.setAttribute("cy", position.y - 20);
+        statusDot.setAttribute("r", 5);
+        statusDot.setAttribute("class", `node-status-dot ${down ? "down" : "up"}`);
+        group.appendChild(statusDot);
 
         const text = svgElement("text");
         text.setAttribute("x", position.x);
         text.setAttribute("y", position.y + 1);
         text.setAttribute("class", "graph-node-label");
+        text.setAttribute("font-size", node.length > 8 ? 9 : 12);
         text.textContent = node;
         group.appendChild(text);
 
@@ -2145,13 +2840,20 @@ function createNodePositions(nodeArray, width, height) {
         return result;
     }
 
-    const radius = Math.min(width, height) * 0.32;
+    if (count === 2) {
+        result[nodeArray[0]] = { x: centerX - width * 0.28, y: centerY };
+        result[nodeArray[1]] = { x: centerX + width * 0.28, y: centerY };
+        return result;
+    }
+
+    const radiusX = Math.max(70, width * 0.36);
+    const radiusY = Math.max(70, height * 0.34);
 
     nodeArray.forEach((node, index) => {
         const angle = (-Math.PI / 2) + (index * 2 * Math.PI / count);
         result[node] = {
-            x: centerX + radius * Math.cos(angle),
-            y: centerY + radius * Math.sin(angle)
+            x: centerX + radiusX * Math.cos(angle),
+            y: centerY + radiusY * Math.sin(angle)
         };
     });
 
@@ -2282,16 +2984,79 @@ function localRoute(request) {
 
 function updateStatistics() {
 
-    const nodeCount = document.getElementById("nodeCount");
-    const edgeCount = document.getElementById("edgeCount");
-    const pathCounter = document.getElementById("pathCount");
+    const a = computeLocalAnalytics();
+    const values = {
+        nodeCount: nodes.length,
+        edgeCount: edges.length,
+        activeLinkCount: a.activeConnections,
+        pathCount: pathCount,
+        nodeStatDetail: `${a.activeNodes} online`,
+        activeLinkDetail: `${a.failedLinks} offline`,
+        dashboardHealthScore: `${a.healthScore}%`,
+        dashboardHealthLabel: a.healthStatus,
+        trafficLoadValue: `${a.utilization}%`,
+        topologyMode: directed ? "Directed network" : "Undirected network",
+        topologySummary: `${nodes.length} nodes · ${a.activeConnections} active links`
+    };
 
-    if (nodeCount) nodeCount.textContent = nodes.length;
-    if (edgeCount) edgeCount.textContent = edges.length;
-    if (pathCounter) pathCounter.textContent = pathCount;
+    Object.keys(values).forEach(id => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = values[id];
+    });
+
+    const healthCard = document.querySelector(".health-kpi");
+    if (healthCard) healthCard.className = `stat-card kpi-card health-kpi ${(a.health || "HEALTHY").toLowerCase()}`;
 
     const badge = document.getElementById("nodeBadge");
     if (badge) badge.textContent = `${nodes.length} Node${nodes.length === 1 ? "" : "s"}`;
+
+    renderDashboardHealth(a);
+    renderMonitorSummary(a);
+    updateSettingsState();
+}
+
+function restoreDefaultNetwork() {
+
+    if (!confirm("Restore the sample network and clear the current session results?")) return;
+
+    nodes = ["A", "B", "C", "D"];
+    edges = [
+        { source: "A", destination: "B", weight: 4, latency: 0, capacity: 100, trafficLevel: "LOW", disabled: false },
+        { source: "A", destination: "C", weight: 2, latency: 0, capacity: 100, trafficLevel: "LOW", disabled: false },
+        { source: "C", destination: "B", weight: 1, latency: 0, capacity: 100, trafficLevel: "LOW", disabled: false },
+        { source: "B", destination: "D", weight: 3, latency: 0, capacity: 100, trafficLevel: "LOW", disabled: false },
+        { source: "C", destination: "D", weight: 7, latency: 0, capacity: 100, trafficLevel: "LOW", disabled: false }
+    ];
+    directed = true;
+    useTraffic = false;
+    failedNodes = [];
+    routingHistory = [];
+    rerouteLog = [];
+    pathCount = 0;
+    lastComparisonResults = [];
+    analyticsSeries = { utilization: [], latency: [], health: [] };
+
+    const toggle = document.getElementById("directedToggle");
+    const label = document.getElementById("directedLabel");
+    if (toggle) toggle.checked = true;
+    if (label) label.textContent = "Directed";
+
+    selectAlgorithm("DIJKSTRA");
+    renderNodeControls();
+    renderEdgeTable();
+    renderHistory();
+    renderTrafficTable();
+    renderFailureLists();
+    clearRouteResults();
+    updateStatistics();
+    syncRouteControls();
+    syncDashboardControls();
+    renderNetworkGraph();
+    renderDashboardGraph();
+    refreshHealthIndicator();
+    renderDashboardActivity();
+    showPage("dashboard");
+    showToast("Sample network restored");
 }
 
 
@@ -2577,7 +3342,7 @@ async function runMonitorCycle() {
     let data;
 
     try {
-        data = await apiPost("/api/routing/monitor", buildRequest(src.value, dst.value, "DIJKSTRA"));
+        data = await apiPost("/api/routing/monitor", buildRequest(src.value, dst.value, currentAlgorithm()));
     } catch (err) {
         data = localMonitorCycle(src.value, dst.value);
     }
@@ -2600,6 +3365,8 @@ function logMonitorResult(data) {
     }
 
     renderMonitorConsole(data);
+    renderMonitorSummary();
+    renderDashboardActivity();
 }
 
 function renderMonitorConsole(latest) {
@@ -2621,7 +3388,7 @@ function renderMonitorConsole(latest) {
     const rows = rerouteLog.map(e => `
         <div class="console-line ${e.trigger === 'LINK_FAILURE' ? 'failure' : 'congestion'}">
             <span class="console-time">${escapeHtml(e.time)}</span>
-            <span class="console-tag">${e.trigger === 'LINK_FAILURE' ? '🚨 Failure' : '⚠️ Congestion'}</span>
+            <span class="console-tag">${e.trigger === 'LINK_FAILURE' ? 'Failure' : 'Congestion'}</span>
             <span class="console-body">
                 <s>${escapeHtml(e.oldPath)}</s> → <strong>${escapeHtml(e.newPath)}</strong>
                 <em>(cost ${e.oldCost} → ${e.newCost})</em>
@@ -2637,14 +3404,14 @@ function monitorLine(data) {
     if (data.status === "REROUTED") {
         return `<div class="console-line success">
             <span class="console-time">${escapeHtml(data.timestamp || "")}</span>
-            <span class="console-tag">✅ Rerouted</span>
+            <span class="console-tag">Rerouted</span>
             <span class="console-body">${escapeHtml(data.message || "")}</span>
         </div>`;
     }
     if (data.status === "MONITORING") {
         return `<div class="console-line ok">
             <span class="console-time">${escapeHtml(data.timestamp || "")}</span>
-            <span class="console-tag">🟢 Healthy</span>
+            <span class="console-tag">Healthy</span>
             <span class="console-body">${escapeHtml(data.message || "All nominal.")}</span>
         </div>`;
     }
@@ -2730,12 +3497,12 @@ function localMonitorCycle(source, destination) {
             affectedLinks: broken.length ? broken : congested,
             oldPath, oldCost: baseline.cost,
             newPath: aware.path.join(" → "), newCost: aware.cost,
-            message: `⚠️ ${trigger === 'LINK_FAILURE' ? 'Link failure' : 'Congestion'} detected → 🔄 Recalculated: ${aware.path.join(" → ")} (cost ${aware.cost})`
+            message: `${trigger === 'LINK_FAILURE' ? 'Link failure' : 'Congestion'} detected → Recalculated: ${aware.path.join(" → ")} (cost ${aware.cost})`
         };
     }
 
     return {
         timestamp, status: "OPTIMAL", trigger,
-        message: "⚠️ Anomaly detected but current route remains optimal."
+        message: "Anomaly detected but current route remains optimal."
     };
 }

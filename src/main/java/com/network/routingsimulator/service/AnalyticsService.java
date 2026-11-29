@@ -6,6 +6,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -32,11 +33,11 @@ public class AnalyticsService {
                 .filter(e -> "MEDIUM".equalsIgnoreCase(e.getTrafficLevel()) && !e.isDisabled())
                 .count();
 
-        long disabledLinks = edges.stream().filter(Edge::isDisabled).count()
+        long disabledLinks = edges.stream().filter(edge -> edge.isDisabled()).count()
                 + failedEdges.size();
 
         double averageWeight = edges.stream()
-                .mapToInt(Edge::getWeight)
+                .mapToInt(edge -> edge.getWeight())
                 .average()
                 .orElse(0);
 
@@ -46,7 +47,7 @@ public class AnalyticsService {
                 .orElse(0);
 
         double averageLatency = edges.stream()
-                .mapToInt(Edge::getLatency)
+                .mapToInt(edge -> edge.getLatency())
                 .average()
                 .orElse(0);
 
@@ -55,7 +56,7 @@ public class AnalyticsService {
                 ? 0
                 : edges.stream()
                     .filter(e -> !e.isDisabled())
-                    .mapToInt(e -> switch (e.getTrafficLevel() == null ? "LOW" : e.getTrafficLevel().toUpperCase()) {
+                    .mapToInt(e -> switch (e.getTrafficLevel() == null ? "LOW" : e.getTrafficLevel().toUpperCase(Locale.ROOT)) {
                         case "HIGH" -> 85;
                         case "MEDIUM" -> 55;
                         default -> 15;

@@ -94,7 +94,7 @@ public class NetworkService {
             list.add(toDto(network, false));
         }
 
-        list.sort(Comparator.comparing(NetworkDto::getId).reversed());
+        list.sort(Comparator.comparing((NetworkDto network) -> network.getId()).reversed());
         return list;
     }
 
@@ -184,7 +184,7 @@ public class NetworkService {
             boolean linkDown = (request.getFailedEdges() != null && !request.getFailedEdges().isEmpty())
                     || (request.getFailedNodes() != null && !request.getFailedNodes().isEmpty())
                     || (request.getEdges() != null
-                        && request.getEdges().stream().anyMatch(Edge::isDisabled));
+                        && request.getEdges().stream().anyMatch(edge -> edge.isDisabled()));
             if (linkDown) {
                 return "Link Failure";
             }

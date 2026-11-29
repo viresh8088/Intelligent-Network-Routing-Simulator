@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -44,13 +45,17 @@ public class MonitorService {
         // allowed to cross failed links, so we can detect *which* links on the
         // active route have degraded or gone down.
         GraphRequest baseline = copy(request);
-        baseline.setAlgorithm("DIJKSTRA");
+        String algorithm = request.getAlgorithm() == null
+                ? "DIJKSTRA"
+                : request.getAlgorithm().toUpperCase(Locale.ROOT);
+        baseline.setAlgorithm(algorithm);
         baseline.setUseTraffic(false);
         baseline.setFailedNodes(List.of());
         baseline.setFailedEdges(List.of());
         baseline.setEdges(unblockedEdges(request));
 
-        RouteResult current = routingService.route(baseline);
+        RoutingService.RouteComputation currentComputation = routingService.computeRoute(baseline);
+        RouteResult current = currentComputation.result();
 
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("timestamp", LocalTime.now().format(TIME_FMT));
@@ -67,11 +72,18 @@ public class MonitorService {
         List<String> congested = new ArrayList<>();
         List<String> broken = new ArrayList<>();
         List<String> failedNodes = request.getFailedNodes() == null ? List.of() : request.getFailedNodes();
+        List<Edge> originalEdges = request.getEdges() == null ? List.of() : request.getEdges();
 
         for (int i = 0; i < current.getPath().size() - 1; i++) {
             String from = current.getPath().get(i);
             String to = current.getPath().get(i + 1);
-            Edge edge = findEdge(from, to, request);
+            Edge edge = null;
+            if (i < currentComputation.selectedEdges().size()) {
+                int requestIndex = currentComputation.selectedEdges().get(i).requestIndex();
+                if (requestIndex >= 0 && requestIndex < originalEdges.size()) {
+                    edge = originalEdges.get(requestIndex);
+                }
+            }
 
             if (edge == null || edge.isDisabled()
                     || isEdgeFailed(edge, request)
@@ -92,10 +104,11 @@ public class MonitorService {
 
         // Anomaly detected → recalculate using the traffic-aware cost engine
         GraphRequest aware = copy(request);
-        aware.setAlgorithm("DIJKSTRA");
+        aware.setAlgorithm(algorithm);
         aware.setUseTraffic(true);
 
-        RouteResult alternative = routingService.route(aware);
+        RoutingService.RouteComputation alternativeComputation = routingService.computeRoute(aware);
+        RouteResult alternative = alternativeComputation.result();
 
         String trigger = broken.isEmpty() ? "CONGESTION" : "LINK_FAILURE";
         response.put("trigger", trigger);
@@ -106,7 +119,7 @@ public class MonitorService {
         String message;
 
         if (alternative.isFound()
-                && !alternative.getPath().equals(current.getPath())) {
+                && !sameRoute(currentComputation, alternativeComputation)) {
 
             message = "⚠️ " + describe(trigger, congested, broken)
                     + " → 🔄 Route recalculated: "
@@ -140,7 +153,9 @@ public class MonitorService {
     }
 
     public List<Map<String, Object>> rerouteEvents() {
-        return List.copyOf(rerouteLog);
+        synchronized (rerouteLog) {
+            return List.copyOf(rerouteLog);
+        }
     }
 
     public int rerouteCount() {
@@ -174,30 +189,31 @@ public class MonitorService {
         return "Congestion detected on " + String.join(", ", congested);
     }
 
+    private boolean sameRoute(RoutingService.RouteComputation first,
+                               RoutingService.RouteComputation second) {
+
+        if (!first.result().getPath().equals(second.result().getPath())
+                || first.selectedEdges().size() != second.selectedEdges().size()) {
+            return false;
+        }
+
+        for (int i = 0; i < first.selectedEdges().size(); i++) {
+            RoutingService.EdgeRef firstEdge = first.selectedEdges().get(i);
+            RoutingService.EdgeRef secondEdge = second.selectedEdges().get(i);
+            if (firstEdge.requestIndex() != secondEdge.requestIndex()
+                    || firstEdge.reversed() != secondEdge.reversed()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private boolean isEdgeFailed(Edge edge, GraphRequest request) {
         String key = edge.getSource() + "->" + edge.getDestination();
         String reverse = edge.getDestination() + "->" + edge.getSource();
         List<String> failed = request.getFailedEdges();
         return failed != null
                 && (failed.contains(key) || (!request.isDirected() && failed.contains(reverse)));
-    }
-
-    private Edge findEdge(String from, String to, GraphRequest request) {
-
-        if (request.getEdges() == null) {
-            return null;
-        }
-
-        for (Edge edge : request.getEdges()) {
-            if (edge.getSource().equals(from) && edge.getDestination().equals(to)) {
-                return edge;
-            }
-            if (!request.isDirected()
-                    && edge.getSource().equals(to) && edge.getDestination().equals(from)) {
-                return edge;
-            }
-        }
-        return null;
     }
 
     private GraphRequest copy(GraphRequest source) {
@@ -209,6 +225,7 @@ public class MonitorService {
         copy.setDestination(source.getDestination());
         copy.setDirected(source.isDirected());
         copy.setUseTraffic(source.isUseTraffic());
+        copy.setAlgorithm(source.getAlgorithm());
         copy.setFailedNodes(source.getFailedNodes() == null ? List.of() : source.getFailedNodes());
         copy.setFailedEdges(source.getFailedEdges() == null ? List.of() : source.getFailedEdges());
         return copy;

@@ -2,6 +2,7 @@ package com.network.routingsimulator.controller;
 
 import com.network.routingsimulator.dto.GraphRequest;
 import com.network.routingsimulator.dto.RouteResult;
+import com.network.routingsimulator.dto.YenResult;
 import com.network.routingsimulator.service.AnalyticsService;
 import com.network.routingsimulator.service.MonitorService;
 import com.network.routingsimulator.service.NetworkService;
@@ -56,6 +57,11 @@ public class RoutingController {
     @PostMapping("/compare")
     public List<RouteResult> compare(@RequestBody GraphRequest request) {
         return routingService.compareAll(request);
+    }
+
+    @PostMapping("/k-shortest-paths/{k}")
+    public YenResult kShortestPaths(@PathVariable int k, @RequestBody GraphRequest request) {
+        return routingService.yenKShortest(request, k);
     }
 
     @PostMapping("/analytics")
